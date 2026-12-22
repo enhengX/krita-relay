@@ -1,6 +1,8 @@
 # Contributing to KritaRelay
 
-Use macOS, Krita 5 with PyQt5, Python 3.11+ and uv. CI runs on Python 3.11 through 3.14. The locked OpenCV wheels for macOS require macOS 15 or later. On older releases, syncing the development environment may require building OpenCV from source.
+Use macOS, Krita 5 with PyQt5, Python 3.11+ and uv. The locked OpenCV wheels for macOS require macOS 15 or later. On older releases, syncing the development environment may require building OpenCV from source.
+
+CI runs Python 3.11 through 3.14 on Intel macOS 26 runners to avoid delays in the ARM64 queue. To run the same checks on Apple silicon, open **Actions → CI → Run workflow** and select **Run on Apple silicon**.
 
 Run the same checks as CI from the repository root.
 

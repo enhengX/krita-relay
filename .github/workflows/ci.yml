@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      apple_silicon:
+        description: Run on Apple silicon
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -12,7 +17,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.apple_silicon && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
