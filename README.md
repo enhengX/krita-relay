@@ -11,18 +11,20 @@ KritaRelay lets visual agents like Codex and Claude Code edit images directly in
 KritaRelay supports **Krita 5 (Qt5 / PyQt5) on macOS**. Use a local agent that can view images, read and write files and run shell commands. Open **your image project folder** in the agent and send this message.
 
 ```text
-Install KritaRelay. Check for uv first and use its official installation guide if it's missing.
-Run uv tool install krita-relay. If I provide a local checkout, use its absolute path in place of the package name.
-From this project's root, run krita-relay setup to install the Krita plugin and skill.
-For Claude Code, use krita-relay setup --target claude.
-For a custom skills directory, use krita-relay setup --dest "/absolute/path/to/skills".
+Install KritaRelay. Check for Git and uv first. Use the official guides to install any missing tools.
+Run this command to install the CLI from GitHub.
+uv tool install git+https://github.com/enhengX/krita-relay.git
+From the root of this image project, choose one command to install the Krita plugin and skill.
+- For Codex, run krita-relay setup
+- For Claude Code, run krita-relay setup --target claude
+- For a custom skills directory, run krita-relay setup --dest "/absolute/path/to/skills"
 Read SKILL.md in result.skill.path and show me how to enable the plugin.
 Wait for me to restart Krita, then run krita-relay doctor and confirm result.bridge_connected is true.
 ```
 
 **Enable the plugin** in Krita under **Preferences → Python Plugin Manager → KritaRelay Bridge**. Restart Krita and tell your agent you've restarted it. If Krita was open during installation, restart it first so it can discover the plugin. See [Krita's plugin guide](https://docs.krita.org/en/user_manual/python_scripting/install_custom_python_plugin.html).
 
-**Before the first PyPI release**, give the agent the path to your checkout. It should run `uv tool install "/absolute/path/to/krita-relay"` and run `setup` from your image project.
+This installs the latest commit on `main`. To use a local checkout, replace the `uv` command with `uv tool install "/absolute/path/to/krita-relay"`.
 
 ## Import and use the skill
 
@@ -42,7 +44,7 @@ Wait for me to restart Krita, then run krita-relay doctor and confirm result.bri
 
 - You can install [uv](https://docs.astral.sh/uv/getting-started/installation/) with Homebrew. If `krita-relay` isn't on your PATH, use `"$(uv tool dir --bin)/krita-relay" setup` for this session. Run `uv tool update-shell` and reopen the terminal and agent.
 - If the connection fails, check `error.details.next_step` in the output of `krita-relay doctor`. To add just the plugin to an existing CLI installation, run `krita-relay bridge install`.
-- To upgrade from PyPI, run `uv tool upgrade krita-relay`, rerun `setup` with the original options and restart Krita. Update other projects with `skill install`. Changed skill files are backed up by default. Check `result.skill.warnings` or `result.warnings` for the backup path.
+- To update a GitHub installation, run `uv tool upgrade krita-relay`, rerun `setup` with the original options and restart Krita. Update other projects with `skill install`. Changed skill files are backed up by default. Check `result.skill.warnings` or `result.warnings` for the backup path.
 - To uninstall, disable the plugin, quit Krita and run `uv tool uninstall krita-relay`. Remove only `krita_relay_bridge/` and `krita_relay_bridge.desktop` from `~/Library/Application Support/krita/pykrita/`. Save any custom edits before removing the installed skill folder.
 
 </details>

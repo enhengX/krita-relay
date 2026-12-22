@@ -11,18 +11,20 @@ KritaRelay 让 Codex、Claude Code 等视觉 Agent 直接在 Krita 里修图。�
 目前支持 **macOS 上的 Krita 5（Qt5 / PyQt5）**。用能看图、读写本地文件和运行终端命令的 Agent 打开**修图项目文件夹**，把下面这段话发给它。
 
 ```text
-请帮我安装 KritaRelay。先检查 uv，缺少时按 uv 官方说明安装。
-用 uv tool install krita-relay 安装 CLI。如果我提供了本地源码，请用源码绝对路径替换包名。
-在当前项目根目录运行 krita-relay setup，安装 Krita 插件和 Skill。
-Claude Code 改用 krita-relay setup --target claude。
-如果你的 Skill 目录不同，用 krita-relay setup --dest "<skills 目录的绝对路径>"。
+请帮我安装 KritaRelay。先检查 Git 和 uv，缺少时按各自的官方指南安装。
+运行下面的命令，从 GitHub 安装 CLI。
+uv tool install git+https://github.com/enhengX/krita-relay.git
+在当前修图项目根目录选一条命令安装 Krita 插件和 Skill。
+- Codex 用 krita-relay setup
+- Claude Code 用 krita-relay setup --target claude
+- 自定义 Skill 目录用 krita-relay setup --dest "<skills 目录的绝对路径>"
 读取 result.skill.path 目录下的 SKILL.md，告诉我如何启用插件。
 等我说「已重启」后，运行 krita-relay doctor，确认 result.bridge_connected 为 true。
 ```
 
 **首次启用插件**时，打开 Krita，在「偏好设置 → Python 插件管理」勾选 **KritaRelay Bridge**，重启 Krita，再告诉 Agent「已重启」。如果安装时 Krita 已经打开，先重启一次让它发现插件。[查看 Krita 插件说明](https://docs.krita.org/en/user_manual/python_scripting/install_custom_python_plugin.html)
 
-**首次发布到 PyPI 之前**，请同时把本地源码目录告诉 Agent。安装命令形如 `uv tool install "/本地仓库的绝对路径/krita-relay"`，`setup` 仍在修图项目里运行。
+默认安装 `main` 分支的最新提交。如果已有本地源码，把提示词里的 `uv` 命令替换为 `uv tool install "/本地仓库的绝对路径/krita-relay"`。
 
 ## 导入和调用 Skill
 
@@ -42,7 +44,7 @@ Claude Code 改用 krita-relay setup --target claude。
 
 - 缺少 [uv](https://docs.astral.sh/uv/getting-started/installation/) 时可用 Homebrew 安装。找不到 `krita-relay` 时，当前终端可用 `"$(uv tool dir --bin)/krita-relay" setup`。运行 `uv tool update-shell` 后重开终端和 Agent。
 - 连接失败时，查看 `krita-relay doctor` 返回的 `error.details.next_step`。已装 CLI、只缺插件时运行 `krita-relay bridge install`。
-- 从 PyPI 升级时运行 `uv tool upgrade krita-relay`，用原来的选项重跑 `setup` 并重启 Krita。其他项目用 `skill install` 更新。已有 Skill 内容不同时，默认备份路径见 `result.skill.warnings` 或单独安装时的 `result.warnings`。
+- 更新从 GitHub 安装的版本时，运行 `uv tool upgrade krita-relay`，用原来的选项重跑 `setup` 并重启 Krita。其他项目用 `skill install` 更新。已有 Skill 内容不同时，默认备份路径见 `result.skill.warnings` 或单独安装时的 `result.warnings`。
 - 卸载时先停用插件、退出 Krita，运行 `uv tool uninstall krita-relay`。在 `~/Library/Application Support/krita/pykrita/` 中只移除 `krita_relay_bridge/` 和 `krita_relay_bridge.desktop`。保留自己的修改后，再移除对应的 Skill 目录。
 
 </details>

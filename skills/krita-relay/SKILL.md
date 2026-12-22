@@ -45,6 +45,8 @@ Review the result. Record `undo_steps` and `undo_command` for each edit. Before 
 
 ## Setup
 
-For a requested installation, install the CLI with `uv tool install krita-relay` or use the user's local package. Run `krita-relay setup` from the image project root, or `krita-relay setup --target claude` for Claude Code. Append `--scope global` only for a user-wide skill. For a custom parent skills directory use `--dest` alone.
+When asked to install the CLI, check for Git and uv, then run `uv tool install git+https://github.com/enhengX/krita-relay.git`. If the user provides a local checkout, use its absolute path in place of the Git URL.
+
+From the image project root, run `krita-relay setup` for Codex or `krita-relay setup --target claude` for Claude Code. Append `--scope global` only for a user-wide skill. For a custom parent skills directory use `--dest` alone.
 
 If the skill is already in place, use `krita-relay bridge install` for just the plugin. If the plugin is installed, use `krita-relay skill install` with the intended skill options. Ask the user to start or restart Krita, enable **KritaRelay Bridge** in the Python Plugin Manager and restart Krita. Confirm `result.bridge_connected` is true with `krita-relay doctor`. On connection failure, check `error.details.next_step`.
