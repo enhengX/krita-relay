@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import re
 import shlex
@@ -10,29 +11,23 @@ from krita_relay.installer import SKILL_FILES, SKILL_NAME
 SKILL_DIR = Path(__file__).resolve().parents[2] / "skills" / SKILL_NAME
 
 
-def test_skill_covers_all_mounted_commands():
+def test_installed_skill_includes_all_linked_references():
     skill_text = (SKILL_DIR / "SKILL.md").read_text()
-    assert "name: krita-relay" in skill_text
-    assert 'bins: ["krita-relay"]' in skill_text
+    assert f"name: {SKILL_NAME}" in skill_text.split("---")[1].splitlines()
     files = {path.relative_to(SKILL_DIR).as_posix() for path in SKILL_DIR.rglob("*.md")}
     assert files == set(SKILL_FILES)
-
-    commands = {entry.argv for entry in mounted()}
-    found = set()
-    for raw in re.findall(r"`krita-relay ([^`]+)`", skill_text):
-        words = raw.split()
-        if words[0] == "schema" and len(words) > 1:
-            found.add(("schema", "<domain>", "+<shortcut>"))
-        else:
-            found.add((words[0],) if (words[0],) in commands else tuple(words[:2]))
-    assert found == commands
+    assert set(re.findall(r"\((references/[^)]+)\)", skill_text)) == files - {"SKILL.md"}
 
 
-def test_documented_examples_pass_cli_dry_run(monkeypatch, tmp_path):
+def test_documented_examples_pass_cli_dry_run_and_cover_all_commands(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("KRITA_RELAY_CONFIG_DIR", str(tmp_path))
-    for path in (SKILL_DIR / "references").glob("*.md"):
-        examples = [line for line in path.read_text().splitlines() if line.startswith("krita-relay ")]
-        assert examples
+    found = set()
+    for rel in SKILL_FILES:
+        text = (SKILL_DIR / rel).read_text()
+        examples = re.findall(r"(?:^|`)krita-relay ([^`\n]+)", text, re.MULTILINE)
+        assert examples, rel
         for example in examples:
-            argv = shlex.split(example)
-            assert app.main([*argv[1:], "--dry-run"]) == 0, example
+            assert app.main([*shlex.split(example), "--dry-run"]) == 0, (rel, example)
+            request = json.loads(capsys.readouterr().out)["result"]["request"]
+            found.add((request["domain"], request["command"]))
+    assert found == {(entry.domain, entry.command) for entry in mounted()}

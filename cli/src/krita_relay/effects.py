@@ -4,7 +4,7 @@ import numpy as np
 from .contract.wire import protocol
 from .domain_helpers import (check_rgba_format, create_paint_layer, find_node, read_pixels,
                              resolve_ref_rect_from_info)
-from .imaging import adjust, coords, extract, pixels
+from .imaging import adjust, colors, coords, extract, pixels
 from .paths import pixel_exchange
 
 
@@ -17,7 +17,7 @@ def apply_effect(command, params, bridge, target, layer, deadline_mono):
         request = {"layer": source["uuid"]}
         if params.get("use_selection"):
             request["selection_path"] = str(dst)
-        region = _effect_rect(params, info) if command == "+recolor" and params["rect"] else None
+        region = _effect_rect(params, info) if command in ("+recolor", "+replace-color") and params["rect"] else None
         rgba, meta = read_pixels(bridge, doc_id, request, region, src, deadline_mono)
         try:
             result = _render(command, params, rgba, info, meta, dst)
@@ -58,9 +58,11 @@ def _render(command, params, rgba, info, meta, selection_path):
     if params["use_selection"]:
         mask = _selection_mask(meta, selection_path)
     elif command == "+keep-color" and params["rect"]:
-        # Recolor reads only the requested rectangle. Selective color also changes the pixels outside it.
+        # Selective color also changes the pixels outside the rectangle.
         mask = _rectangle_mask(meta, _effect_rect(params, info))
     match = {"source_color": params["source_color"], "tolerance": params["tolerance"], "mask": mask}
+    if command == "+replace-color":
+        return colors.replace_color(rgba, target_color=params["target_color"], **match)
     if command == "+recolor":
         return adjust.recolor(rgba, target_color=params["target_color"], **match)
     return adjust.keep_color(rgba, **match)

@@ -22,6 +22,18 @@ def call(capsys, args):
     ["canvas", "+view", "--region", value] for value in ["{}", '{"x":0,"y":0,"width":0,"height":1}', '{"x":true,"y":0,"width":1,"height":1}', "[]"]
 ] + [
     ["canvas", "+view", "--region", '{"x":1.5,"y":0,"width":10,"height":10}'],
+    ["canvas", "+sample-color", "--x", "0.5", "--y", "0"],
+    ["canvas", "+find-color", "--color", "#ffcc88", "--tolerance", "256"],
+    ["canvas", "+find-color", "--color", "#ffcc8800"],
+    ["canvas", "+analyze", "--limit", "0"],
+    ["canvas", "+analyze", "--doc", ""],
+    ["canvas", "+analyze", "--layer", "  "],
+    ["adjust", "+replace-color", "--source-color", "#000000", "--target-color", "#888888",
+     "--rect", '{"x":0,"y":0,"width":2,"height":2}', "--use-selection"],
+    ["batch", "--steps", "[]"],
+    ["batch", "--steps", '[{"domain":"cli","command":"batch"}]'],
+    ["batch", "--steps", '[{"domain":"file","command":"+open","params":{"path":"/tmp/in.png"}}]', "--doc", "d"],
+    ["batch", "--steps", '[{"domain":"canvas","command":"+view"}]', "--layer", "Photo"],
     ["canvas", "+view", "--coord-region", '{"x":0,"y":0,"width":100,"height":100}'],
     ["canvas", "+view", "--region", '{"x":0,"y":0,"width":10,"height":10}', "--regions", '[{"x":0,"y":0,"width":10,"height":10},{"x":10,"y":0,"width":10,"height":10}]'],
     ["canvas", "+view", "--regions", '[{"x":0,"y":0,"width":10,"height":10}]'],
@@ -122,6 +134,8 @@ def test_configured_view_default_in_schema_and_dry_run(capsys):
     assert output["result"]["params"]["properties"]["max_size"]["default"] == 512
     _, output = call(capsys, ["canvas", "+view", "--dry-run"])
     assert output["result"]["request"]["params"]["max_size"] == 512
+    _, output = call(capsys, ["batch", "--steps", '[{"domain":"canvas","command":"+view"}]', "--dry-run"])
+    assert output["result"]["request"]["params"]["steps"][0]["params"]["max_size"] == 512
 
 
 def test_schema_list_compact_by_default_and_full_on_flag(capsys):

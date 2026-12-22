@@ -16,6 +16,7 @@ dist/
 /.*/
 !/.github/
 .local/
+/local/
 AGENTS.md
 CLAUDE.md
 MEMORY.md

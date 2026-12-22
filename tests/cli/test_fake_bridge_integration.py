@@ -55,6 +55,8 @@ def integration_bridge():
                 elif op == "doc.info":
                     result = {"document_id": "doc-integration", "width": state["width"], "height": state["height"],
                               "selection": state["selection"], "active_layer": "active", "layers": state["layers"]}
+                elif op == "doc.open":
+                    result = {"document_id": "new-doc", "undo_steps": 0}
                 elif op == "undo.state":
                     result = {"document_id": "doc-integration", "undo": {
                         "available": bool(state["history"]), "command": "Edit" if state["history"] else "",
@@ -120,6 +122,40 @@ def integration_bridge():
         server.server_close()
         thread.join(timeout=3)
         temporary.cleanup()
+
+
+@pytest.mark.parametrize("opening", [False, True])
+def test_batch_keeps_one_document_connection_and_deadline(integration_bridge, opening):
+    state, run, config, _ = integration_bridge
+    steps = [
+        {"domain": "adjust", "command": "+monochrome", "layer": "Photo"},
+        {"domain": "file", "command": "+export", "params": {"path": str(config.parent / "out.png")}},
+    ]
+    if opening:
+        steps.insert(0, {"domain": "file", "command": "+open", "params": {"path": "/tmp/in.png"}})
+    result = run("batch", "--steps", json.dumps(steps))["result"]
+    calls = state["calls"]
+    assert [c["op"] for c in calls] == ["hello", "doc.open" if opening else "doc.info", "filter.create_mask", "doc.export"]
+    assert len({c["_connection"] for c in calls}) == len({c["deadline_mono"] for c in calls}) == 1
+    doc = "new-doc" if opening else "doc-integration"
+    assert result["document_id"] == doc and result["completed"] == len(steps)
+    assert calls[-2]["params"]["layer"] == "Photo" and result["undo_steps"] == 1
+    assert all(c["params"]["document_id"] == doc for c in calls[-2:])
+
+
+def test_batch_checks_every_step_before_connecting(integration_bridge):
+    state, run, _, _ = integration_bridge
+    first = {"domain": "adjust", "command": "+monochrome"}
+    for second in (
+        {"domain": "adjust", "command": "+unknown"},
+        {"domain": "adjust", "command": "+monochrome", "layer": ""},
+        {"domain": "adjust", "command": "+replace-color", "params": {"source_color": "#ff0000"}},
+        {"domain": "file", "command": "+open", "params": {"path": "/tmp/in.png"}},
+        {"domain": "geometry", "command": "+scale", "params": {"width": 12}, "layer": "Photo"},
+    ):
+        error = run("batch", "--steps", json.dumps([first, second]), ok=False)["error"]
+        assert error["code"] == "INVALID_PARAMS"
+    assert not state["calls"]
 
 
 def test_cli_forwards_export_overwrite_permission(integration_bridge):

@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        `krita-relay` focuses on deterministic Krita 5 tools (`libkis`, NumPy, OpenCV, PyQt5) and companion agent skills.
+        KritaRelay focuses on deterministic edits in Krita 5 on macOS and the `krita-relay` agent skill.
 
   - type: textarea
     id: problem

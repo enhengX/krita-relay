@@ -23,6 +23,7 @@ SKILL_NAME = "krita-relay"
 SKILL_FILES = (
     "SKILL.md",
     "references/annotate.md",
+    "references/color.md",
     "references/geometry.md",
 )
 _SKILL_ALLOWED_DIRS = frozenset({"references"})
@@ -250,7 +251,7 @@ def install_bridge(*, deadline_mono: float | None = None):
         "path": str(target_dir),
         "plugin_version": _bundled_plugin_version(source),
         "protocol_version": protocol.PROTOCOL_VERSION,
-        "next_step": "Enable KritaRelay Bridge in Krita's Python Plugin Manager and restart Krita",
+        "next_step": "Start or restart Krita, enable KritaRelay Bridge in the Python Plugin Manager and restart Krita",
         **({"warnings": warnings} if warnings else {}),
     }
 

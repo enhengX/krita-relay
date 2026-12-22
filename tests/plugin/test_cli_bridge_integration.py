@@ -107,6 +107,96 @@ def test_cli_creates_monochrome_mask_without_consuming_selection(edit_document):
     assert layer.childNodes()[-1].source is layer
 
 
+def test_sample_color_reads_one_composite_pixel_or_named_layer(edit_document):
+    doc, layer, run = edit_document
+    doc.rootNode().pixels = bytes((0, 0, 0, 0)) * 63 + bytes((3, 2, 1, 128))
+    sampled = run("canvas", "+sample-color", "--x", "1000", "--y", "1000", "--coord-space", "norm1000")
+    assert sampled["region"] == {"x": 7, "y": 7, "width": 1, "height": 1}
+    assert sampled["color"] == "#010203" and sampled["rgba"] == [1, 2, 3, 128]
+    assert sampled["layer"] is None
+    source = run("canvas", "+sample-color", "--x", "7", "--y", "7", "--layer", "Photo")
+    assert source["color"] == "#0000FF" and source["layer"] == layer.uniqueId().toString().strip("{}")
+    assert not doc.stack.done and not list((protocol.cache_dir() / "pixels").iterdir())
+
+
+def test_find_then_replace_clipped_layer_region_with_same_tolerance(edit_document):
+    doc, layer, run = edit_document
+    layer._bounds = (2, 3, 5, 2)
+    red, near, black = bytes((0, 0, 255, 255)), bytes((1, 2, 253, 255)), bytes((0, 0, 0, 255))
+    layer.pixels = original = red + black + black + near + red + black * 3 + red + black
+    result = run("canvas", "+find-color", "--layer", "Photo", "--color", "#ff0000",
+                 "--region", '{"x":1,"y":3,"width":7,"height":3}', "--tolerance", "2", "--limit", "1")
+    assert result["region"] == {"x": 2, "y": 3, "width": 5, "height": 2}
+    assert result["regions_found"] == 2 and result["matched_pixels"] == 4 and result["coverage"] == 0.4
+    rect = {"x": 5, "y": 3, "width": 2, "height": 2}
+    assert result["matches"] == [{"rect": rect, "pixels": 3}]
+    assert not doc.stack.done
+    edit = run("adjust", "+replace-color", "--layer", result["layer"], "--rect", json.dumps(rect),
+               "--source-color", "#ff0000", "--tolerance", "2", "--target-color", "#808080")
+    assert edit["bounds"] == rect and layer.pixels == original
+    assert doc.activeNode().pixels == bytes((128, 128, 128, 255)) * 3 + black
+    assert edit["undo_steps"] == len(doc.stack.done) == 1
+
+
+def test_replace_color_respects_soft_selection_and_transparency(edit_document):
+    doc, layer, run = edit_document
+    layer.pixels = original = bytes((0, 0, 0, 128)) * 64
+    doc._selection = FakeSelection(0, 0, 2, 1)
+    doc._selection.mask = bytes([255, 128])
+    result = run("adjust", "+replace-color", "--source-color", "#000000",
+                 "--target-color", "#FFFFFF", "--use-selection")
+    assert doc.activeNode().pixels == bytes([255, 255, 255, 128, 128, 128, 128, 128]) + original[8:]
+    assert layer.pixels == original and result["undo_steps"] == 2
+    assert layer.childNodes()[0].type() == "transparencymask"
+
+
+def test_canvas_native_u16_and_rounded_rgb_matching(edit_document):
+    import struct
+
+    doc, _, run = edit_document
+    doc._color = doc.rootNode()._color = ("RGBA", "U16", doc.colorProfile())
+    doc.rootNode().pixels = struct.pack("<4H", 1, 32768, 65535, 1024) * 64
+    sample = run("canvas", "+sample-color", "--x", "1", "--y", "0")
+    assert sample["rgba"] == [65535, 32768, 1, 1024] and sample["color"] == "#FF8000"
+    result = run("canvas", "+find-color", "--color", sample["color"])
+    assert result["matched_pixels"] == 64
+
+
+def test_canvas_analysis_excludes_fully_transparent_pixels(edit_document):
+    doc, _, run = edit_document
+    white, black, clear = bytes([255] * 4), bytes((0, 0, 0, 110)), bytes(4)
+    doc.rootNode().pixels = (white + black + clear * 2) * 16
+    stats = run("canvas", "+analyze", "--region", '{"x":0,"y":0,"width":4,"height":1}')
+    assert stats["visible_pixels"] == 2 and stats["coverage"] == 0.5
+    assert stats["brightness"] == stats["contrast"] == 127.5
+    assert stats["palette"] == [{"color": "#000000", "pixels": 1}, {"color": "#FFFFFF", "pixels": 1}]
+    empty = run("canvas", "+analyze", "--region", '{"x":2,"y":0,"width":2,"height":1}')
+    assert empty["brightness"] is None and empty["contrast"] is None and empty["palette"] == []
+    match = run("canvas", "+find-color", "--color", "#000000")
+    assert match["matched_pixels"] == 16
+    missing = run("canvas", "+find-color", "--color", "#888888")
+    assert missing["matches"] == [] and missing["regions_found"] == missing["matched_pixels"] == 0
+    assert not doc.stack.done
+
+
+def test_batch_keeps_completed_steps_and_stops_on_first_execution_error(edit_document, capsys):
+    doc, layer, _ = edit_document
+    steps = [
+        {"domain": "adjust", "command": "+replace-color", "layer": "Photo",
+         "params": {"source_color": "#FF0000", "target_color": "#FFFFFF"}},
+        {"domain": "adjust", "command": "+replace-color",
+         "params": {"source_color": "#FF0000", "target_color": "#000000"}},
+        {"domain": "adjust", "command": "+enhance"},
+    ]
+    assert app.main(["batch", "--steps", json.dumps(steps)]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == protocol.INVALID_PARAMS and "no visible" in error["message"]
+    details = error["details"]
+    assert details["failed_step"] == 2 and details["completed"] == details["undo_steps"] == 1
+    assert details["results"][0]["document_id"] == details["document_id"]
+    assert doc.rootNode().childNodes() == [layer, doc.activeNode()] and len(doc.stack.done) == 1
+
+
 @pytest.mark.parametrize("mode", ["auto", "backlight"])
 def test_cli_enhance_adjusts_midtones_on_a_new_layer(edit_document, mode):
     doc, layer, run = edit_document

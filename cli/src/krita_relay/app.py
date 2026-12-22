@@ -82,9 +82,7 @@ def main(argv=None):
         projection = envelope.jq_path(options["jq"])
         params = {key: value for key, value in parsed.items()
                   if not key.startswith("_") and key not in {"doc", "layer", "timeout", "dry_run", "jq"} and value is not None}
-        if (domain, command) == ("canvas", "+view"):
-            params.setdefault("max_size", config["canvas"]["view_max_size"])
-        params = validate_command(entry, params, options)
+        params = validate_command(entry, params, options, view_max_size=config["canvas"]["view_max_size"])
         schema_target = None
         if domain == "schema" and command == "inspect":
             schema_target = lookup(params["domain"], params["command"])
@@ -135,16 +133,16 @@ def main(argv=None):
 
 
 def build_parser():
-    parser = Parser(prog="krita-relay", description="Control Krita through the command surface.")
+    parser = Parser(prog="krita-relay", description="Control Krita 5 on macOS through KritaRelay Bridge.")
     parser.add_argument("--version", "-V", action="store_true", dest="_version", help="Print CLI release")
-    _add_global_help(parser)
+    _add_global_help(parser, mounted())
     roots = parser.add_subparsers(dest="_root")
     groups = {}
     for entry in mounted():
         if entry.domain == "schema":
             if "schema" not in groups:
                 p = roots.add_parser("schema", help="List or inspect command schemas")
-                _add_global_help(p)
+                _add_global_help(p, [entry])
                 p.add_argument("domain", nargs="?")
                 p.add_argument("command", nargs="?")
                 p.add_argument("--full", action=argparse.BooleanOptionalAction, default=None,
@@ -152,14 +150,14 @@ def build_parser():
                 groups["schema"] = p
             continue
         if len(entry.argv) == 1:
-            p = roots.add_parser(entry.argv[0], help=entry.summary.replace("%", "%%"))
+            p = roots.add_parser(entry.argv[0], help=entry.summary.replace("%", "%%"), description=entry.summary)
         else:
             if entry.domain not in groups:
                 p = roots.add_parser(entry.domain, help=f"{entry.domain.capitalize()} commands")
-                _add_global_help(p)
+                _add_global_help(p, [item for item in mounted() if item.domain == entry.domain])
                 groups[entry.domain] = p.add_subparsers(dest="_shortcut", required=True)
             p = groups[entry.domain].add_parser(entry.command, help=entry.summary.replace("%", "%%"), description=entry.summary)
-        _add_global_help(p)
+        _add_global_help(p, [entry])
         for flag, kind, help_text in _parser_fields(entry.model):
             if kind == "boolean":
                 p.add_argument(flag, action=argparse.BooleanOptionalAction, default=None, help=help_text)
@@ -169,10 +167,16 @@ def build_parser():
     return parser
 
 
-def _add_global_help(parser):
+def _add_global_help(parser, commands):
     group = parser.add_argument_group("global options (accepted before or after the command)")
-    group.add_argument("--doc", nargs="?", help="Document id/name; status --doc inspects the active document")
-    group.add_argument("--layer", help="Layer uuid or name")
+    if any("doc" not in command.forbidden_options for command in commands):
+        bare_doc = any(command.command == "status" for command in commands)
+        help_text = "Document ID or name"
+        if bare_doc:
+            help_text += ". Use status --doc to inspect the active document"
+        group.add_argument("--doc", nargs="?" if bare_doc else None, help=help_text)
+    if any("layer" not in command.forbidden_options for command in commands):
+        group.add_argument("--layer", help="Layer UUID or name")
     group.add_argument("--timeout", help="Deadline in seconds for requests and pre-swap install steps (default: configured 60)")
     group.add_argument("--dry-run", action="store_true", help="Validate locally without executing")
     group.add_argument("--jq", help="Project result using a dot-separated field path")
@@ -261,7 +265,7 @@ def _schema(command, target, config, *, full=False):
         if not full:
             return {
                 "commands": [entry.summary_schema() for entry in mounted()],
-                "hint": "Pass --full for all parameter schemas, or 'schema <domain> +<shortcut>' for one command",
+                "hint": "Use --full for all parameters or inspect one command with 'schema canvas +view' or 'schema cli batch'",
             }
         return {"commands": [_command_schema(entry, config) for entry in mounted()]}
     return _command_schema(target, config)
@@ -269,6 +273,6 @@ def _schema(command, target, config, *, full=False):
 
 def _command_schema(entry, config):
     result = entry.schema()
-    if entry.domain == "canvas":
+    if (entry.domain, entry.command) == ("canvas", "+view"):
         result["params"]["properties"]["max_size"]["default"] = config["canvas"]["view_max_size"]
     return result

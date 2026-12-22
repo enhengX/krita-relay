@@ -12,12 +12,13 @@ from krita_relay.contract.registry.models import (
 
 def test_catalog_contains_only_the_public_commands():
     expected = {
-        ("cli", "status"), ("cli", "doctor"), ("cli", "setup"), ("bridge", "install"), ("skill", "install"),
+        ("cli", "status"), ("cli", "batch"), ("cli", "doctor"), ("cli", "setup"), ("bridge", "install"), ("skill", "install"),
         ("schema", "list"), ("schema", "inspect"), ("file", "+open"), ("file", "+export"),
         ("undo", "+undo"), ("undo", "+redo"), ("canvas", "+view"),
+        ("canvas", "+sample-color"), ("canvas", "+find-color"), ("canvas", "+analyze"),
         ("layer", "+fill"), ("layer", "+import"), ("adjust", "+monochrome"),
         ("layer", "+remove-background"), ("layer", "+line-art"),
-        ("adjust", "+enhance"), ("adjust", "+recolor"), ("adjust", "+keep-color"),
+        ("adjust", "+enhance"), ("adjust", "+recolor"), ("adjust", "+replace-color"), ("adjust", "+keep-color"),
         ("annotate", "+spotlight"), ("annotate", "+magnify"),
         ("geometry", "+crop"), ("geometry", "+resize-canvas"), ("geometry", "+scale"), ("geometry", "+orient"),
         ("retouch", "+pixelate"), ("annotate", "+text"), ("annotate", "+shape"),
@@ -29,9 +30,13 @@ def test_catalog_contains_only_the_public_commands():
 
 
 def test_command_effects_and_target_restrictions():
-    read_only = {("cli", "status"), ("cli", "doctor"), ("schema", "list"), ("schema", "inspect"), ("canvas", "+view")}
+    read_only = {("cli", "status"), ("cli", "doctor"), ("schema", "list"), ("schema", "inspect"), ("canvas", "+view"),
+                 ("canvas", "+sample-color"), ("canvas", "+find-color"), ("canvas", "+analyze")}
+    target_forbidden = {
+        ("cli", "setup"), ("cli", "doctor"), ("bridge", "install"), ("skill", "install"), ("file", "+open"),
+    }
     layer_forbidden = {
-        ("file", "+export"), ("layer", "+fill"), ("layer", "+import"),
+        ("cli", "batch"), ("file", "+export"), ("layer", "+fill"), ("layer", "+import"),
         ("undo", "+undo"), ("undo", "+redo"),
         ("geometry", "+crop"), ("geometry", "+resize-canvas"), ("geometry", "+scale"), ("geometry", "+orient"),
         ("annotate", "+text"), ("annotate", "+shape"),
@@ -42,18 +47,22 @@ def test_command_effects_and_target_restrictions():
         schema = entry.schema()
         assert schema["side_effect"] is (identity not in read_only)
         assert schema["risk"] == ("read" if identity in read_only else "write")
-        expected_forbidden = (["doc", "layer"] if identity in {("file", "+open"), ("cli", "setup")}
+        expected_forbidden = (["doc", "layer"] if identity in target_forbidden
                               else ["layer"] if identity in layer_forbidden else [])
         assert schema["forbidden_options"] == expected_forbidden
 
 
 def test_command_models_round_trip():
     samples = {
+        ("cli", "batch"): {"steps": [{"domain": "canvas", "command": "+analyze"}]},
         ("canvas", "+view"): {"grid": True, "show_selection": True, "backdrop": "checker"},
+        ("canvas", "+sample-color"): {"x": 10, "y": 25},
+        ("canvas", "+find-color"): {"color": "#998800"},
         ("layer", "+fill"): {"color": "#ffffff", "position": "bottom"},
         ("layer", "+import"): {"path": "/tmp/in.png", "scale": 0.5, "position": "top"},
         ("adjust", "+monochrome"): {"ignore_selection": True},
         ("adjust", "+recolor"): {"source_color": "#FFCC00", "target_color": "#2266FF"},
+        ("adjust", "+replace-color"): {"source_color": "#000000", "target_color": "#FFFFFF"},
         ("adjust", "+keep-color"): {"use_selection": True},
         ("adjust", "+enhance"): {"mode": "backlight"},
         ("annotate", "+spotlight"): {"rect": {"x": 5, "y": 5, "width": 20, "height": 12}},

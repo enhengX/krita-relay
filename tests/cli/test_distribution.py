@@ -17,16 +17,21 @@ ROOT = Path(__file__).resolve().parents[2]
 SKILLS = ("krita-relay",)
 SKILL_FILES = (
     "SKILL.md",
+    "references/color.md",
     "references/geometry.md",
     "references/annotate.md",
 )
 COMMAND_DRY_RUNS = (
     ("canvas", "+view", "--grid", "--show-selection", "--backdrop", "checker"),
+    ("canvas", "+sample-color", "--x", "1", "--y", "2"),
+    ("canvas", "+find-color", "--color", "#990000"),
+    ("canvas", "+analyze"),
     ("layer", "+fill", "--color", "#12345678", "--position", "bottom"),
     ("layer", "+import", "--path", "/tmp/input.png"),
     ("adjust", "+monochrome", "--ignore-selection"),
     ("adjust", "+enhance", "--mode", "backlight"),
     ("adjust", "+recolor", "--source-color", "#FFCC00", "--target-color", "#2266FF"),
+    ("adjust", "+replace-color", "--source-color", "#000000", "--target-color", "#555555"),
     ("adjust", "+keep-color", "--use-selection"),
     ("layer", "+remove-background", "--color", "#ffffff"),
     ("layer", "+line-art", "--paper", "240"),
@@ -45,6 +50,7 @@ COMMAND_DRY_RUNS = (
 )
 LOCAL_FILES = (
     "artifacts/results.json",
+    "local/example/source.py",
     "docs/notes.md",
     "AGENTS.md",
     ".local/scripts/internal.py",
@@ -75,7 +81,7 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
     assert uv
     build_source = tmp_path / "source"
     shutil.copytree(ROOT, build_source, ignore=shutil.ignore_patterns(
-        ".*", "__pycache__", "dist", "docs", "artifacts", "AGENTS.md",
+        ".*", "__pycache__", "dist", "docs", "artifacts", "local", "AGENTS.md",
     ))
     for name in (".gitignore", ".python-version"):
         shutil.copy2(ROOT / name, build_source / name)
@@ -138,6 +144,8 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
         assert "uv tool install krita-relay && krita-relay setup" in description
         assert "Repository, https://github.com/enhengX/krita-relay" in metadata.get_all("Project-URL")
         assert "krita-relay bridge install" in description
+        assert "https://invent.kde.org/graphics/krita" in description
+        assert "https://github.com/jowinjohnchemban/kritapilot" in description
         assert "](assets/" not in description and 'src="assets/' not in description
         assert metadata["License-Expression"] == "MIT"
         assert "LICENSE" in metadata.get_all("License-File", [])
@@ -154,7 +162,10 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
     assert run([executable, "--version"], cwd=tmp_path, env=env).strip() == PLUGIN_VERSION
     assert "Control Krita" in run([executable, "--help"], cwd=tmp_path, env=env)
     schema = json.loads(run([executable, "schema"], cwd=tmp_path, env=env))
-    assert len(schema["result"]["commands"]) == 29
+    assert len(schema["result"]["commands"]) == 34
+    batch = json.loads(run([executable, "batch", "--steps", '[{"domain":"canvas","command":"+analyze"}]',
+                            "--dry-run"], cwd=tmp_path, env=env))
+    assert batch["result"]["request"]["params"]["steps"][0]["params"]["limit"] == 5
     setup_args = [] if build_path == "wheel" else ["--target", "claude"]
     project = tmp_path / "photo project"
     project.mkdir()
@@ -193,6 +204,7 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
     algorithm = """import importlib.util
 import numpy as np
 from krita_relay.imaging import pixels, geom
+import krita_relay.canvas
 for depth,order,dtype in [('U8','BGRA','u1'),('U16','BGRA','<u2'),('F16','RGBA','<f2'),('F32','RGBA','<f4')]:
     data=np.array([0,0,1,1],dtype=dtype).tobytes()
     meta={'width':1,'height':1,'color_depth':depth,'channel_order':order}

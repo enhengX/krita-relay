@@ -16,9 +16,11 @@ Position = Literal["top", "bottom"]
 Dimension = Annotated[int, Field(ge=1, le=100000)]
 Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$")]
 RGB = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
+ChannelTolerance = Annotated[int, Field(ge=0, le=255, description="Maximum difference per RGB channel on a 0–255 scale")]
 ShapeKind = Literal["rect", "arrow"]
 SkillTarget = Literal["agents", "claude"]
 SkillScope = Literal["project", "global"]
+TargetIdentifier = Annotated[str, Field(pattern=r"\S")]
 MAX_TARGET_PIXELS = 64 * 1024 * 1024
 
 DEFAULT_STROKE_COLOR = "#FF3B30"
@@ -33,6 +35,17 @@ class Params(BaseModel):
 
 class EmptyParams(Params):
     pass
+
+
+class BatchStep(Params):
+    domain: Literal["canvas", "geometry", "layer", "adjust", "annotate", "retouch", "file"]
+    command: str = Field(description="Command shortcut including the leading +")
+    params: dict = Field(default_factory=dict, description="Command parameters using schema field names")
+    layer: TargetIdentifier | None = None
+
+
+class BatchParams(Params):
+    steps: list[BatchStep] = Field(min_length=1, description="Ordered JSON steps on one document. Only the first step may open a file")
 
 
 class Region(Params):
@@ -159,9 +172,40 @@ class ViewRegion(FloatRegion):
         return self
 
 
-class ViewParams(CoordParams):
-    max_size: Annotated[int, Field(ge=64, le=8192)] = 1024
+class SampleColorParams(CoordParams):
+    x: float
+    y: float
+
+    @model_validator(mode="after")
+    def validate_point(self):
+        if self.coord_space == "doc":
+            _check_doc_int(self.x, "x")
+            _check_doc_int(self.y, "y")
+        return self
+
+
+class RegionParams(CoordParams):
     region: FloatRegion | None = None
+
+    @model_validator(mode="after")
+    def validate_region(self):
+        if self.coord_space == "doc" and self.region is not None:
+            _check_doc_region(self.region, "region")
+        return self
+
+
+class FindColorParams(RegionParams):
+    color: RGB
+    tolerance: ChannelTolerance = 0
+    limit: int = Field(10, ge=1, le=100, description="Maximum number of connected regions, largest first")
+
+
+class AnalyzeParams(RegionParams):
+    limit: int = Field(5, ge=1, le=100, description="Maximum number of frequent RGB colors to return")
+
+
+class ViewParams(RegionParams):
+    max_size: Annotated[int, Field(ge=64, le=8192)] = 1024
     regions: Annotated[
         list[ViewRegion],
         Field(min_length=2, max_length=6, description="2..6 regions rendered into one contact-sheet PNG (mutually exclusive with region)"),
@@ -171,15 +215,12 @@ class ViewParams(CoordParams):
     backdrop: Backdrop = "transparent"
 
     @model_validator(mode="after")
-    def validate_region(self):
+    def validate_panels(self):
         if self.region is not None and self.regions is not None:
             raise ValueError("pass either region or regions, not both")
-        if self.coord_space == "doc":
-            if self.region is not None:
-                _check_doc_region(self.region, "region")
-            if self.regions is not None:
-                for idx, item in enumerate(self.regions):
-                    _check_doc_region(item, f"regions[{idx}]")
+        if self.coord_space == "doc" and self.regions is not None:
+            for idx, item in enumerate(self.regions):
+                _check_doc_region(item, f"regions[{idx}]")
         return self
 
 
@@ -247,20 +288,34 @@ def _require_chromatic(color: str) -> str:
 ChromaticRGB = Annotated[RGB, AfterValidator(_require_chromatic)]
 
 
-class ColorRangeParams(EffectParams, CoordParams):
-    source_color: ChromaticRGB | None = Field(None, description="Match a #RRGGBB hue with HSV saturation above 10%")
-    tolerance: Annotated[float, Field(gt=0, le=180, description="Hue tolerance in degrees")] = 15.0
+class ColorAreaParams(EffectParams, CoordParams):
     rect: FloatRegion | None = None
     use_selection: bool = Field(False, description="Restrict matching to the existing global selection")
 
     @model_validator(mode="after")
-    def validate_match(self):
+    def validate_area(self):
         if self.rect is not None:
             if self.use_selection:
                 raise ValueError("choose rect or use_selection, not both")
             if self.coord_space == "doc":
                 _check_doc_region(self.rect, "rect")
-        elif self.source_color is None and not self.use_selection:
+        return self
+
+
+class ReplaceColorParams(ColorAreaParams):
+    name: str = "Replace color"
+    source_color: RGB
+    target_color: RGB
+    tolerance: ChannelTolerance = 0
+
+
+class ColorRangeParams(ColorAreaParams):
+    source_color: ChromaticRGB | None = Field(None, description="Match a #RRGGBB hue with HSV saturation above 10%")
+    tolerance: Annotated[float, Field(gt=0, le=180, description="Hue tolerance in degrees")] = 15.0
+
+    @model_validator(mode="after")
+    def validate_match(self):
+        if self.rect is None and self.source_color is None and not self.use_selection:
             raise ValueError("specify source_color, rect or use_selection")
         return self
 
@@ -565,8 +620,8 @@ class FileExportParams(FilePathParams):
 
 
 class GlobalOptions(Params):
-    doc: str | None = None
-    layer: str | None = None
+    doc: TargetIdentifier | None = None
+    layer: TargetIdentifier | None = None
     doc_info: bool = False
     dry_run: bool = False
     jq: str | None = None
@@ -584,7 +639,7 @@ class SkillInstallParams(Params):
     )
     dest: str | None = Field(
         default=None,
-        description="Custom parent skills directory. Cannot be combined with --target or --scope",
+        description="Parent directory for krita-relay/. Use instead of --target and --scope",
     )
     force: bool = Field(
         default=False,

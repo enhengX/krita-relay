@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible bug in krita-relay or the Krita Bridge
+description: Report a reproducible bug in the KritaRelay CLI, KritaRelay Bridge or agent skill
 labels: ["bug"]
 body:
   - type: markdown

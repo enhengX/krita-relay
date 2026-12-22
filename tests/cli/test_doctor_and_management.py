@@ -88,6 +88,16 @@ def test_management_dry_run_has_no_side_effects(runtime_env, monkeypatch, capsys
         assert envelope["result"] == {"dry_run": True, "request": {"domain": domain, "command": command, "params": expected_params}}
 
 
+@pytest.mark.parametrize("argv", [["setup"], ["doctor"], ["bridge", "install"], ["skill", "install"]])
+def test_management_commands_do_not_offer_or_accept_document_targets(runtime_env, capsys, argv):
+    assert main([*argv, "--help"]) == 0
+    help_text = capsys.readouterr().out
+    for flag in ("--doc", "--layer"):
+        assert flag not in help_text
+        code, envelope = invoke(capsys, [*argv, flag, "target", "--dry-run"])
+        assert code == 1 and envelope["error"]["code"] == protocol.INVALID_PARAMS
+
+
 @pytest.mark.parametrize("args", [
     ["--target", "unknown"], ["--target", "claude", "--dest", "skills"],
     ["--doc", "doc"], ["--layer", "layer"],

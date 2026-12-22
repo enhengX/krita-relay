@@ -1,0 +1,63 @@
+# Colors, photos and line art
+
+Use the document ID as `$doc`. Choose the example that matches the task and substitute measured document coordinates and colors.
+
+## Inspect pixels
+
+Queries read the visible composite by default. To measure the layer you intend to edit, pass the same `--layer` UUID to both calls. RGB values use the document profile. RGBA U8 and U16 are supported. For colors taken from a preview, prefer an sRGB document.
+
+```bash
+krita-relay canvas +sample-color --doc "$doc" --x 120 --y 80
+krita-relay canvas +find-color --doc "$doc" --color '#2266FF' --limit 3
+krita-relay canvas +analyze --doc "$doc" --region '{"x":40,"y":20,"width":200,"height":120}'
+```
+
+- Sampling returns native `rgba` and an 8-bit `color` rounded to #RRGGBB.
+- Finding returns the largest 8-connected patches first. Each `matches` entry gives a pixel count and a bounding `rect` in document coordinates. A rectangle may also enclose unrelated patches. Check ambiguous matches before editing.
+- Analysis returns frequent colors, nontransparent coverage, and grayscale mean and standard deviation on a 0–255 scale. Finding and analysis both accept `--region` and exclude fully transparent pixels.
+
+## Edit a paint layer
+
+For the effects below, choose a visible, unlocked RGBA U8 or U16 paint layer with Normal blending and 100% opacity. Each creates a new layer above the source. A localized edit may create a patch covering only the rectangle, so check the active layer before the next edit.
+
+### Recolor a photo or replace a flat color
+
+```bash
+krita-relay adjust +recolor --doc "$doc" --source-color '#C82A16' --target-color '#255D98' --rect '{"x":40,"y":370,"width":390,"height":220}'
+krita-relay adjust +replace-color --doc "$doc" --source-color '#2266FF' --target-color '#185ADB' --use-selection
+```
+
+- Use `+recolor` to shift hue and keep shading. The example targets the second line on the repository's `market.png` poster. Hue matching uses ±15° by default. Supply colors with HSV saturation above 10%.
+- Use `+replace-color` to set a specific RGB value, including black, white or gray. Match with the same per-channel `--tolerance` as `+find-color` (0–255, default 0).
+- Both preserve alpha. Limit either edit to a rectangle with `--rect` or to an existing Krita selection with `--use-selection`. Omitting both matches across the layer.
+
+### Enhance or keep selected colors
+
+```bash
+krita-relay adjust +enhance --doc "$doc" --mode backlight
+krita-relay adjust +keep-color --doc "$doc" --use-selection
+krita-relay adjust +keep-color --doc "$doc" --source-color '#FF0000'
+```
+
+Enhancement defaults to automatic contrast and color. Choose `backlight` to lift midtones. Reduce `--strength` from 1 toward 0 for a subtler change.
+
+`+keep-color` turns **everything outside the match** gray. Keep a hue, a rectangle or the selection. Combine a hue and an area to keep only that hue inside the area. Hue matching follows the same rules as `+recolor`.
+
+### Remove a solid background or extract ink
+
+```bash
+krita-relay layer +remove-background --doc "$doc" --color '#FFFFFF' --tolerance 12
+krita-relay layer +line-art --doc "$doc" --paper 245
+```
+
+Background removal clears matching pixels connected to the edges and preserves enclosed areas. For dark strokes on light paper, `+line-art` makes black ink and clears paper even inside outlines. Lower the brightness threshold for darker paper.
+
+When the original would show through a new layer, an undoable transparency mask hides the affected area of the source. Lower layers can still show through. Inspect with `krita-relay canvas +view --doc "$doc" --backdrop checker` and export PNG. Keep the original if hidden RGB values matter. Krita may zero them in fully transparent pixels on export.
+
+## Add a grayscale filter mask
+
+```bash
+krita-relay adjust +monochrome --doc "$doc"
+```
+
+This adds a filter mask to an RGBA paint layer and uses the current global selection if present. Without a selection, it affects the whole layer. Use `--ignore-selection` only for an explicit whole-layer edit.

@@ -6,13 +6,12 @@ build-backend = "hatchling.build"
 name = "krita-relay"
 version = "0.1.0"
 description = "Let AI agents inspect and edit Krita 5 documents on macOS with the krita-relay CLI"
-authors = [{ name = "krita-relay contributors" }]
+authors = [{ name = "KritaRelay contributors" }]
 keywords = ["krita", "cli", "agent", "image-editing", "automation"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -46,11 +45,15 @@ From your image project folder, install the CLI, KritaRelay Bridge and the proje
 uv tool install krita-relay && krita-relay setup
 ```
 
+The skill goes in `.agents/skills/krita-relay/` for Codex or `.claude/skills/krita-relay/` for Claude Code. Add `--scope global` to `setup` to share it across projects. To add just the skill to a new project, run `krita-relay skill install` with the same target.
+
 For CLI use without a skill, run `uv tool install krita-relay && krita-relay bridge install`.
 
-Enable **KritaRelay Bridge** in Krita's Python Plugin Manager and restart Krita. Run `krita-relay doctor` to verify the connection. Open an image and try `krita-relay canvas +view` or list commands with `krita-relay schema`.
+Start or restart Krita. Enable **KritaRelay Bridge** in the Python Plugin Manager and restart Krita. Run `krita-relay doctor` to verify the connection. Open an image and try `krita-relay canvas +view` or list commands with `krita-relay schema`.
 
 [Examples and installation help](https://github.com/enhengX/krita-relay#agent-setup) · [简体中文](https://github.com/enhengX/krita-relay/blob/main/README.zh-CN.md)
+
+Thanks to the [Krita](https://invent.kde.org/graphics/krita) and [KritaPilot](https://github.com/jowinjohnchemban/kritapilot) communities for inspiring KritaRelay.
 """
 
 [project.scripts]
@@ -69,6 +72,7 @@ include = [
     "/bridge/krita_relay_bridge/**/*.py",
     "/skills/krita-relay/SKILL.md",
     "/skills/krita-relay/references/annotate.md",
+    "/skills/krita-relay/references/color.md",
     "/skills/krita-relay/references/geometry.md",
     "/scripts/*.py",
     "/tests/**/*.py",

@@ -35,6 +35,17 @@ def test_schema_and_help_match_the_catalog(capsys):
     assert help_commands == expected
 
 
+@pytest.mark.parametrize("group,doc,layer", [
+    ("skill", False, False), ("bridge", False, False), ("file", True, False),
+    ("geometry", True, False), ("layer", True, True), ("canvas", True, True),
+])
+def test_group_help_offers_targets_accepted_by_its_commands(group, doc, layer, capsys):
+    assert app.main([group, "--help"]) == 0
+    output = capsys.readouterr().out
+    assert ("--doc" in output) is doc
+    assert ("--layer" in output) is layer
+
+
 @pytest.mark.parametrize("args", [
     ["unknown"], ["layer", "+unknown"], ["geometry", "+rotate"],
     ["adjust", "+monochrome", "--unknown"], ["canvas", "+view", "--max-siz", "64"],

@@ -7,17 +7,20 @@ import uuid
 
 from krita_relay.contract.wire import protocol
 from .domain_helpers import resolve_ref_rect
+from .envelope import DetailedOpError
 from .imaging import coords
 from .ops_client import OpsClient
 from .paths import cache_dir, gc_views, prepare_paths, private_file
 
-_DOMAIN_MODULES = frozenset({"adjust", "annotate", "geometry", "layer", "retouch"})
+_DOMAIN_MODULES = frozenset({"adjust", "annotate", "canvas", "geometry", "layer", "retouch"})
 
 
 def execute(domain, command, params, *, request_id, deadline_mono, config, options, client=None):
     protocol.remaining(deadline_mono)
     with OpsClient(request_id, deadline_mono) if client is None else nullcontext(client) as bridge:
         target = {"document_id": options.get("doc")}
+        if (domain, command) == ("cli", "batch"):
+            return _batch(params["steps"], bridge, target, request_id, deadline_mono, config)
         if (domain, command) == ("cli", "status"):
             result = bridge.call("status")
             if options.get("doc_info") or options.get("doc"):
@@ -40,6 +43,30 @@ def execute(domain, command, params, *, request_id, deadline_mono, config, optio
                     "undo_command": result["undo"]["command"] if result["undo"]["available"] else None,
                     "summary": f"{command[1:].capitalize()} performed {result['performed']} step(s)"}
     raise protocol.OpError(protocol.UNSUPPORTED_OPERATION, "Unsupported command")
+
+
+def _batch(steps, bridge, target, request_id, deadline_mono, config):
+    first = steps[0]
+    opening = (first["domain"], first["command"]) == ("file", "+open")
+    doc_id = None if opening else bridge.call("doc.info", target)["document_id"]
+    results = []
+    undo_steps = 0
+    for index, step in enumerate(steps, 1):
+        try:
+            result = execute(step["domain"], step["command"], step["params"], client=bridge,
+                             options={"doc": doc_id, "layer": step["layer"]}, request_id=request_id,
+                             deadline_mono=deadline_mono, config=config)
+        except (protocol.OpError, OSError, ValueError) as exc:
+            code = exc.code if isinstance(exc, protocol.OpError) else protocol.OPERATION_FAILED
+            message = exc.message if isinstance(exc, protocol.OpError) else str(exc)
+            raise DetailedOpError(code, f"Batch step {index} ({step['domain']} {step['command']}): {message}",
+                                  details={"document_id": doc_id, "failed_step": index, "completed": len(results),
+                                           "results": results, "undo_steps": undo_steps}) from None
+        if doc_id is None:
+            doc_id = result["document_id"]
+        results.append(result)
+        undo_steps += result.get("undo_steps", 0)
+    return {"document_id": doc_id, "completed": len(results), "results": results, "undo_steps": undo_steps}
 
 
 def _view(params, bridge, target, layer, config, deadline_mono):
