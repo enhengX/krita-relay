@@ -1,0 +1,44 @@
+import json
+
+import pytest
+
+from krita_relay.contract.wire import protocol
+from krita_relay import app
+from socket_bridge import socket_bridge
+
+
+@pytest.mark.parametrize('argv,rectangle', [
+    (['--x','3','--y','4','--width','80','--height','60'], {'x':3,'y':4,'width':80,'height':60}),
+    (['--aspect-ratio','16:9'], {'x':0,'y':38,'width':400,'height':225}),
+])
+def test_canonical_crop_survives_app_validation_and_binds_target(runtime_env,capsys,argv,rectangle):
+    def peer(message, conn):
+        if message['op']=='hello':
+            return {'protocol_version':1}
+        if message['op']=='doc.info':
+            return {'document_id':'fixed','width':400,'height':300}
+        return {'document_id':'fixed','undo_steps':1,'undo_command':'Crop','width':rectangle['width'],'height':rectangle['height']}
+    with socket_bridge(protocol.config_dir(),peer) as (_,calls):
+        code=app.main(['geometry','+crop','--doc','fixed',*argv])
+    output=json.loads(capsys.readouterr().out)
+    assert code==0 and output['ok']
+    assert calls[-1]['op']=='doc.crop'
+    assert calls[-1]['params']=={'document_id':'fixed',**rectangle}
+    assert len({call['deadline_mono'] for call in calls})==1
+
+
+def test_valid_business_timeout_keeps_detailed_message_full_envelope(runtime_env,capsys):
+    detail='Rotation outcome is unknown. Inspect the document before repeating.'
+    def peer(message, conn):
+        if message['op']=='hello':
+            return {'protocol_version':1}
+        conn.sendall(protocol.encode(protocol.failure(message['id'],protocol.TIMEOUT,detail)))
+        return None
+    with socket_bridge(protocol.config_dir(), peer) as (_, calls):
+        code = app.main(["geometry", "+orient", "--degrees", "3", "--doc", "fixed"])
+    output = json.loads(capsys.readouterr().out)
+    output["request_id"] = "<id>"
+    assert code == 1
+    assert output == {"ok": False, "domain": "geometry", "command": "+orient", "request_id": "<id>",
+                      "error": {"code": "TIMEOUT", "message": detail}}
+    assert [call["op"] for call in calls].count("doc.rotate") == 1

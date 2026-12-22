@@ -1,0 +1,39 @@
+{
+  "argv": [
+    "geometry",
+    "+crop",
+    "--doc",
+    "doc-1",
+    "--x",
+    "0",
+    "--y",
+    "0",
+    "--width",
+    "100",
+    "--height",
+    "100"
+  ],
+  "exit_code": 0,
+  "envelope": {
+    "ok": true,
+    "domain": "geometry",
+    "command": "+crop",
+    "request_id": "<request_id>",
+    "result": {
+      "document_id": "doc-1",
+      "undo_steps": 1,
+      "undo_command": "Crop",
+      "summary": "Cropped the document in document pixel coordinates"
+    }
+  },
+  "ops": [
+    "doc.crop"
+  ],
+  "wire_params": {
+    "document_id": "doc-1",
+    "x": 0,
+    "y": 0,
+    "width": 100,
+    "height": 100
+  }
+}

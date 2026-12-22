@@ -1,0 +1,18 @@
+{
+  "argv": [
+    "geometry",
+    "+unknown"
+  ],
+  "exit_code": 1,
+  "envelope": {
+    "ok": false,
+    "domain": "cli",
+    "command": "(parse-error)",
+    "request_id": "<request_id>",
+    "error": {
+      "code": "INVALID_PARAMS",
+      "message": "argument _shortcut: invalid choice: '+unknown' (choose from +crop, +resize-canvas, +scale, +orient)"
+    }
+  },
+  "ops": []
+}

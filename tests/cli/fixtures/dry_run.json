@@ -1,0 +1,26 @@
+{
+  "argv": [
+    "adjust",
+    "+monochrome",
+    "--dry-run"
+  ],
+  "exit_code": 0,
+  "envelope": {
+    "ok": true,
+    "domain": "adjust",
+    "command": "+monochrome",
+    "request_id": "<request_id>",
+    "result": {
+      "dry_run": true,
+      "request": {
+        "domain": "adjust",
+        "command": "+monochrome",
+        "params": {
+          "name": "Monochrome",
+          "ignore_selection": false
+        }
+      }
+    }
+  },
+  "ops": []
+}

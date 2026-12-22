@@ -1,0 +1,127 @@
+"""Command dispatch; CLI parameters are already validated."""
+from __future__ import annotations
+
+from contextlib import nullcontext
+import importlib
+import uuid
+
+from krita_relay.contract.wire import protocol
+from .domain_helpers import resolve_ref_rect
+from .imaging import coords
+from .ops_client import OpsClient
+from .paths import cache_dir, gc_views, prepare_paths, private_file
+
+_DOMAIN_MODULES = frozenset({"adjust", "annotate", "geometry", "layer", "retouch"})
+
+
+def execute(domain, command, params, *, request_id, deadline_mono, config, options, client=None):
+    protocol.remaining(deadline_mono)
+    with OpsClient(request_id, deadline_mono) if client is None else nullcontext(client) as bridge:
+        target = {"document_id": options.get("doc")}
+        if (domain, command) == ("cli", "status"):
+            result = bridge.call("status")
+            if options.get("doc_info") or options.get("doc"):
+                info = bridge.call("doc.info", target)
+                state = bridge.call("undo.state", {"document_id": info["document_id"]})
+                result = {**result, "document_id": info["document_id"], "document": info,
+                          "undo": state}
+            return result
+        if (domain, command) == ("canvas", "+view"):
+            return _view(params, bridge, target, options.get("layer"), config, deadline_mono)
+        if domain in _DOMAIN_MODULES:
+            module = importlib.import_module(f".{domain}", __package__)
+            return module.execute(command, params, bridge=bridge, target=target,
+                                  layer=options.get("layer"), deadline_mono=deadline_mono)
+        if domain == "file":
+            return bridge.call("doc." + command[1:], params if command == "+open" else {**target, **params})
+        if domain == "undo" and command in ("+undo", "+redo"):
+            result = bridge.call("undo." + command[1:], {**target, **params})
+            return {"document_id": result["document_id"], "performed": result["performed"],
+                    "undo_command": result["undo"]["command"] if result["undo"]["available"] else None,
+                    "summary": f"{command[1:].capitalize()} performed {result['performed']} step(s)"}
+    raise protocol.OpError(protocol.UNSUPPORTED_OPERATION, "Unsupported command")
+
+
+def _view(params, bridge, target, layer, config, deadline_mono):
+    wire_region = None
+    wire_regions = None
+    if params["region"] is not None or params["regions"] is not None:
+        ref_rect, target = resolve_ref_rect(bridge, target, params)
+        try:
+            if params["region"] is not None:
+                region = params["region"]
+                rx, ry, rw, rh = coords.resolve_rect(
+                    region["x"], region["y"], region["width"], region["height"],
+                    coord_space=params["coord_space"], ref_rect=ref_rect)
+                wire_region = {"x": rx, "y": ry, "width": rw, "height": rh}
+            else:
+                wire_regions = []
+                for item in params["regions"]:
+                    rx, ry, rw, rh = coords.resolve_rect(
+                        item["x"], item["y"], item["width"], item["height"],
+                        coord_space=params["coord_space"], ref_rect=ref_rect)
+                    entry = {"x": rx, "y": ry, "width": rw, "height": rh}
+                    if item["label"] is not None:
+                        entry["label"] = item["label"]
+                    wire_regions.append(entry)
+        except ValueError as exc:
+            raise protocol.OpError(protocol.INVALID_PARAMS, str(exc)) from None
+    protocol.remaining(deadline_mono)
+    prepare_paths()
+    gc_views(config, reserve=1)
+    name = uuid.uuid4().hex
+    pending = cache_dir() / "views" / f".pending-{name}.png"
+    complete = cache_dir() / "views" / f"view-{name}.png"
+    render_params = {
+        **target,
+        "max_size": params["max_size"],
+        "grid": params["grid"],
+        "show_selection": params["show_selection"],
+        "backdrop": params["backdrop"],
+        "out_path": str(pending),
+    }
+    if wire_region is not None:
+        render_params["region"] = wire_region
+    elif wire_regions is not None:
+        render_params["regions"] = wire_regions
+    if layer is not None:
+        render_params["layer"] = layer
+    try:
+        rendered = bridge.call("doc.render", render_params)
+        if wire_regions is not None and "panels" not in rendered:
+            raise protocol.OpError(
+                protocol.PROTOCOL_MISMATCH,
+                "Multi-region previews require the updated Bridge. Run krita-relay bridge install and restart Krita.",
+            )
+        private_file(pending)
+        pending.replace(complete)
+    finally:
+        pending.unlink(missing_ok=True)
+    if wire_regions is not None:
+        return {
+            "document_id": rendered["document_id"],
+            "image_path": str(complete),
+            "width": rendered["image_width"],
+            "height": rendered["image_height"],
+            "has_grid": rendered.get("has_grid", params["grid"]),
+            "selection_shown": rendered.get("selection_shown", False),
+            "backdrop": rendered.get("backdrop", params["backdrop"]),
+            "layer": rendered.get("layer"),
+            "panels": rendered["panels"],
+        }
+    scale_x = rendered.get("scale_x", rendered["scale"])
+    scale_y = rendered.get("scale_y", rendered["scale"])
+    return {
+        "document_id": rendered["document_id"],
+        "image_path": str(complete),
+        "width": rendered["image_width"],
+        "height": rendered["image_height"],
+        "region": rendered["region"],
+        "scale": rendered["scale"],
+        "scale_x": scale_x,
+        "scale_y": scale_y,
+        "has_grid": rendered.get("has_grid", params["grid"]),
+        "selection_shown": rendered.get("selection_shown", False),
+        "backdrop": rendered.get("backdrop", params["backdrop"]),
+        "layer": rendered.get("layer"),
+    }

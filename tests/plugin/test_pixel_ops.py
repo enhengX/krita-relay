@@ -1,0 +1,395 @@
+import struct
+from types import SimpleNamespace
+
+import pytest
+
+from krita_relay_bridge import protocol
+from krita_relay_bridge.dispatch import OpError
+from krita_relay_bridge.ops import build_ops, undo
+from krita_relay_bridge.qt_compat import QByteArray
+
+from .fakes import (SRGB, FakeDocument, FakeNode, FakeSelection, FakeView,
+                    make_context, make_ops, single_document)
+
+RED = bytes((0, 0, 255, 255))
+FORMAT = {"color_model": "RGBA", "color_depth": "U8", "color_profile": SRGB[2],
+          "channel_order": "BGRA", "bytes_per_pixel": 4}
+LAYER_UUID = "00000000-0000-0000-0000-0000000000aa"
+
+
+def setup(color=SRGB, layer_color=None, bounds=(5, 6, 2, 1), pixels=RED * 2):
+    layer = FakeNode("Photo", uuid=LAYER_UUID, bounds=bounds, color=layer_color or color,
+                     pixels=pixels)
+    doc = FakeDocument(width=64, height=16, layers=[layer], active_node=layer, color=color)
+    return make_ops(single_document(doc)), doc, layer
+
+
+def test_read_pixels_writes_native_bytes_and_format(tmp_path):
+    ops, doc, _ = setup()
+    out = tmp_path / "px.bin"
+    meta = ops["node.read_pixels"]({"out_path": str(out)})
+    assert out.read_bytes() == RED * 2
+    assert meta["uuid"] == LAYER_UUID and meta["name"] == "Photo"
+    assert {k: meta[k] for k in ("x", "y", "width", "height", "color_depth", "channel_order",
+                                 "bytes_per_pixel")} == {
+        "x": 5, "y": 6, "width": 2, "height": 1, "color_depth": "U8", "channel_order": "BGRA",
+        "bytes_per_pixel": 4}
+    assert doc.wait_calls == 0  # read ops must never call waitForDone
+
+
+def test_read_pixels_reads_the_projection_including_masks(tmp_path):
+    ops, _, layer = setup()
+    ops["node.read_pixels"]({"out_path": str(tmp_path / "px.bin")})
+    assert layer.projection_reads == 1
+
+
+
+
+
+
+def test_sixteen_bit_layout(tmp_path):
+    ops, _, _ = setup(color=("RGBA", "U16", "sRGB-elle-V2-g10.icc"), pixels=bytes(16))
+    meta = ops["node.read_pixels"]({"out_path": str(tmp_path / "px.bin")})
+    assert (meta["bytes_per_pixel"], meta["channel_order"]) == (8, "BGRA")
+
+
+@pytest.mark.parametrize("kwargs,code", [
+    ({"color": ("CMYKA", "U8", "x")}, protocol.UNSUPPORTED_OPERATION),
+    ({"layer_color": ("RGBA", "U16", "other")}, protocol.UNSUPPORTED_OPERATION),
+    ({"bounds": (0, 0, 0, 0)}, protocol.INVALID_PARAMS),
+])
+def test_read_pixels_rejections(tmp_path, kwargs, code):
+    ops, _, _ = setup(**kwargs)
+    with pytest.raises(OpError) as e:
+        ops["node.read_pixels"]({"out_path": str(tmp_path / "px.bin")})
+    assert e.value.code == code
+
+
+def test_relative_out_path_is_rejected():
+    ops, _, _ = setup()
+    with pytest.raises(OpError) as e:
+        ops["node.read_pixels"]({"out_path": "px.bin"})
+    assert e.value.code == protocol.INVALID_PARAMS
+
+
+def test_short_pixel_data_from_krita_fails(tmp_path):
+    ops, _, _ = setup(pixels=RED)
+    with pytest.raises(OpError) as e:
+        ops["node.read_pixels"]({"out_path": str(tmp_path / "px.bin")})
+    assert e.value.code == protocol.OPERATION_FAILED
+
+
+def test_create_writes_pixels_before_adding_above_the_source(tmp_path):
+    ops, doc, layer = setup()
+    src = tmp_path / "in.bin"
+    src.write_bytes(RED * 6)
+    result = ops["node.create"]({
+        "type": "paintlayer", "name": "Photo (auto)", "above": "{" + LAYER_UUID + "}",
+        "pixels": {**FORMAT, "path": str(src), "x": 5, "y": 6, "width": 3, "height": 2}})
+    layers = doc.rootNode().childNodes()
+    assert [n.name() for n in layers] == ["Photo", "Photo (auto)"]
+    new = layers[1]
+    assert new.pixels == RED * 6 and new.bounds().x() == 5
+    assert new.written_in_tree is False
+    assert doc.calls == [("addChildNode", "Photo (auto)")]
+    assert doc.refresh_calls == 1
+    assert (result["undo_steps"], result["undo_command"]) == (1, "Add Layer")
+    assert result["uuid"] == new.uniqueId().toString().strip("{}")
+
+
+@pytest.mark.parametrize("params", [
+    {"type": "paintlayer"},
+    {"type": "paintlayer", "position": "bottom"},
+])
+def test_expiry_while_preparing_node_prevents_first_write(monkeypatch, params, tmp_path):
+    now = 1.0
+    monkeypatch.setattr(protocol, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(undo, "time", protocol.time)
+    ops, doc, layer = setup()
+    doc._selection = original = FakeSelection(1, 2, 3, 4)
+    create = FakeDocument.createNode
+
+    def slow_create(document, name, kind):
+        nonlocal now
+        node = create(document, name, kind)
+        now = 3.0
+        return node
+
+    monkeypatch.setattr(FakeDocument, "createNode", slow_create)
+    data = tmp_path / "in.bin"
+    data.write_bytes(RED)
+    params["pixels"] = {**FORMAT, "path": str(data), "x": 0, "y": 0, "width": 1, "height": 1}
+    with pytest.raises(OpError, match="0 confirmed") as error:
+        ops["node.create"]({"name": "New", **params}, deadline_mono=2.0)
+    assert error.value.code == protocol.TIMEOUT and now == 3.0
+    assert doc.rootNode().childNodes() == [layer] and not layer.childNodes()
+    assert doc.selection() is original and not doc.calls and not doc.stack.done
+
+
+def test_create_rejects_a_wrong_pixel_byte_count(tmp_path):
+    ops, doc, _ = setup()
+    src = tmp_path / "in.bin"
+    src.write_bytes(RED * 5)
+    with pytest.raises(OpError) as e:
+        ops["node.create"]({"type": "paintlayer", "name": "x",
+                            "pixels": {**FORMAT, "path": str(src), "x": 0, "y": 0, "width": 3, "height": 2}})
+    assert e.value.code == protocol.INVALID_PARAMS
+    assert doc.calls == []
+
+
+def test_create_above_a_mask_is_rejected():
+    ops, doc, layer = setup()
+    mask = FakeNode("m", "filtermask", uuid="mask")
+    layer.addChildNode(mask, None)
+    doc.calls.clear()
+    with pytest.raises(OpError) as e:
+        ops["node.create"]({"type": "paintlayer", "name": "x", "above": "m"})
+    assert e.value.code == protocol.INVALID_PARAMS and doc.calls == []
+
+
+def test_create_above_missing_layer_adds_nothing():
+    ops, doc, _ = setup()
+    with pytest.raises(OpError) as e:
+        ops["node.create"]({"type": "paintlayer", "name": "x", "above": "nope"})
+    assert e.value.code == protocol.NODE_NOT_FOUND and doc.calls == []
+
+
+def test_missing_pixel_file_and_unwritable_out_path(tmp_path):
+    ops, _, _ = setup()
+    missing = str(tmp_path / "nope.bin")
+    with pytest.raises(OpError) as e:
+        ops["node.create"]({"type": "paintlayer", "name": "x",
+                            "pixels": {**FORMAT, "path": missing, "x": 0, "y": 0, "width": 1, "height": 1}})
+    assert e.value.code == protocol.INVALID_PARAMS and missing in e.value.message
+    bad = str(tmp_path / "no-dir" / "px.bin")
+    with pytest.raises(OpError) as e:
+        ops["node.read_pixels"]({"out_path": bad})
+    assert e.value.code == protocol.INVALID_PARAMS and bad in e.value.message
+
+
+@pytest.mark.parametrize('node_type', ['filllayer', 'vectorlayer'])
+def test_unsupported_node_types_reject_without_creating_any_node(node_type):
+    ops, doc, _ = setup()
+    doc.createNode = lambda *args: pytest.fail('unsupported types must not create a node')
+    with pytest.raises(OpError) as error:
+        ops['node.create']({'type': node_type, 'name': 'forbidden'})
+    assert error.value.code == protocol.INVALID_PARAMS and doc.calls == []
+
+
+@pytest.mark.parametrize("depth,size,bpp,order", [
+    ("U8", (8193, 8192), 4, "BGRA"),
+    ("F32", (6000, 4000), 16, "RGBA"),
+])
+def test_oversize_layer_and_seed_reject_before_native_read_or_file_access(tmp_path, depth, size, bpp, order):
+    color = ("RGBA", depth, SRGB[2])
+    ops, doc, layer = setup(color=color, bounds=(-32, -16, *size), pixels=b'')
+    output = tmp_path / "data.bin"
+    with pytest.raises(OpError) as error:
+        ops['node.read_pixels']({'out_path': str(output)})
+    assert error.value.code == protocol.UNSUPPORTED_OPERATION
+    assert layer.projection_reads == 0 and doc.wait_calls == 0
+    assert not output.exists()
+    doc.createNode = lambda *args: pytest.fail("oversize seed reached native creation")
+    with pytest.raises(OpError) as seed:
+        ops["node.create"]({"type": "paintlayer", "name": "Too big", "pixels": {
+            **FORMAT, "color_depth": depth, "channel_order": order, "bytes_per_pixel": bpp,
+            "path": str(output), "x": -32, "y": -16, "width": size[0], "height": size[1],
+        }})
+    assert seed.value.code == protocol.UNSUPPORTED_OPERATION and not doc.calls
+
+
+def test_read_pixels_clips_signed_roi_before_the_budget_and_returns_its_origin(tmp_path):
+    ops, _, layer = setup(color=("RGBA", "F32", SRGB[2]), bounds=(-4, -2, 6000, 4000))
+    reads = []
+    pixels = bytes(range(32))
+    layer.projectionPixelData = lambda *area: reads.append(area) or QByteArray(pixels)
+    params = {"out_path": str(tmp_path / "roi.bin"), "region": {"x": -5, "y": -3, "width": 3, "height": 2}}
+    meta = ops["node.read_pixels"](params)
+    assert tuple(meta[key] for key in ("x", "y", "width", "height")) == (-4, -2, 2, 1)
+    assert reads == [(-4, -2, 2, 1)] and (tmp_path / "roi.bin").read_bytes() == pixels
+    with pytest.raises(OpError) as error:
+        ops["node.read_pixels"]({**params, "region": {"x": -5, "y": -3, "width": 1, "height": 2}})
+    assert error.value.code == protocol.INVALID_PARAMS and len(reads) == 1
+
+
+@pytest.mark.parametrize('depth,size,order', [('U8',4,'BGRA'), ('U16',8,'BGRA'), ('F16',8,'RGBA'), ('F32',16,'RGBA')])
+def test_native_depth_and_negative_bounds_are_preserved(tmp_path, depth, size, order):
+    color = ('RGBA', depth, 'native-profile')
+    ops, _, _ = setup(color=color, bounds=(-5,-6,2,1), pixels=bytes(range(size * 2)))
+    meta = ops['node.read_pixels']({'out_path': str(tmp_path / 'src.bin')})
+    result = ops['node.create']({'type': 'paintlayer', 'name': 'new', 'above': meta['uuid'],
+        'pixels': {**meta, 'path': str(tmp_path / 'src.bin')}})
+    assert (meta['x'],meta['y'],meta['channel_order'],meta['bytes_per_pixel']) == (-5,-6,order,size)
+    assert result['undo_steps'] == 1
+
+
+def test_new_layer_goes_into_source_group_and_becomes_active(tmp_path):
+    group = FakeNode('group', 'grouplayer', uuid='group')
+    source = FakeNode('source', uuid='source', pixels=RED * 2, bounds=(-1,2,2,1))
+    group.addChildNode(source, None)
+    doc = FakeDocument(layers=[group], active_node=source)
+    ops = make_ops(single_document(doc))
+    data = tmp_path / 'data.bin'
+    data.write_bytes(RED * 2)
+    ops['node.create']({'type':'paintlayer','name':'result','above':'source',
+        'pixels':{**FORMAT,'path':str(data),'x':-1,'y':2,'width':2,'height':1}})
+    new = group.childNodes()[1]
+    assert group.childNodes()[0] is source and doc.activeNode() is new
+    assert new.written_in_tree is False and new.pixels == source.pixels
+
+
+@pytest.mark.parametrize("placement", [{"above": "group"}, {"position": "bottom"}])
+def test_seeded_paint_layer_accepts_group_anchor_or_bottom(tmp_path, placement):
+    group = FakeNode("group", "grouplayer", uuid="group")
+    portrait = FakeNode("portrait", uuid="portrait")
+    doc = FakeDocument(layers=[group, portrait], active_node=group)
+    ctx = make_context(single_document(doc))
+    data = tmp_path / "data.bin"
+    data.write_bytes(RED)
+    result = build_ops(ctx)["node.create"]({"type": "paintlayer", "name": "new", **placement,
+        "pixels": {**FORMAT, "path": str(data), "x": -1, "y": 2, "width": 1, "height": 1}})
+    new = doc.activeNode()
+    assert new.pixels == RED and new.written_in_tree is False
+    if "position" in placement:
+        assert doc.rootNode().childNodes() == [new, group, portrait]
+        assert result["undo_steps"] == len(doc.stack.done) == 2
+    else:
+        assert doc.rootNode().childNodes() == [group, new, portrait]
+        assert result["undo_steps"] == len(doc.stack.done) == 1
+
+
+@pytest.mark.parametrize("blocked_by", ["dual", "cursor", "budget"])
+def test_bottom_paint_preflights_before_native_creation(blocked_by, tmp_path):
+    layer = FakeNode("Layer")
+    doc = FakeDocument(layers=[layer], active_node=layer)
+    app = single_document(doc)
+    window = app.windows()[0]
+    if blocked_by == "dual":
+        window._views.append(FakeView(doc))
+    elif blocked_by == "cursor":
+        window.findChildren = lambda model: []
+    creates = []
+    create = doc.createNode
+    doc.createNode = lambda *args: creates.append(args) or create(*args)
+    ctx = make_context(app)
+    op = build_ops(ctx)["node.create"]
+    params = {"type": "paintlayer", "name": "New", "position": "bottom"}
+    data = tmp_path / "in.bin"
+    data.write_bytes(RED)
+    params["pixels"] = {**FORMAT, "path": str(data), "x": 0, "y": 0, "width": 1, "height": 1}
+    with pytest.raises(OpError) as error:
+        if blocked_by == "budget":
+            op(params, deadline_mono=0)
+        else:
+            op(params)
+    assert error.value.code == (protocol.TIMEOUT if blocked_by == "budget" else protocol.OPERATION_FAILED)
+    assert not (creates or doc.calls or doc.stack.done or window.shown)
+    assert not ctx.documents.history.for_document(ctx.documents.id_for(doc)).undo
+
+
+def test_read_pixels_merged_reads_root_projection_and_rejects_layer(tmp_path):
+    layer = FakeNode("Photo", uuid=LAYER_UUID, bounds=(0, 0, 4, 2), pixels=RED * 8)
+    doc = FakeDocument(width=4, height=2, layers=[layer], active_node=layer)
+    # Distinct per-pixel composite bytes on root
+    composite = b"".join(bytes((i, 10, 20, 255)) for i in range(8))
+    doc.rootNode().pixels = composite
+    ops = make_ops(single_document(doc))
+
+    out = tmp_path / "merged.bin"
+    meta = ops["node.read_pixels"]({"out_path": str(out), "merged": True})
+    assert out.read_bytes() == composite
+    assert meta["uuid"] == "root" and meta["name"] == "merged"
+    assert (meta["x"], meta["y"], meta["width"], meta["height"]) == (0, 0, 4, 2)
+    assert doc.rootNode().projection_reads == 1 and layer.projection_reads == 0
+    assert doc.wait_calls == 0
+
+    roi_out = tmp_path / "merged-roi.bin"
+    roi_meta = ops["node.read_pixels"]({
+        "out_path": str(roi_out), "merged": True,
+        "region": {"x": 2, "y": 1, "width": 5, "height": 5},
+    })
+    assert (roi_meta["x"], roi_meta["y"], roi_meta["width"], roi_meta["height"]) == (2, 1, 2, 1)
+    assert roi_out.read_bytes() == composite[6 * 4:8 * 4]
+
+    with pytest.raises(OpError) as err_layer:
+        ops["node.read_pixels"]({"out_path": str(out), "merged": True, "layer": "Photo"})
+    assert err_layer.value.code == protocol.INVALID_PARAMS
+
+    with pytest.raises(OpError) as err_non_overlap:
+        ops["node.read_pixels"]({
+            "out_path": str(out), "merged": True,
+            "region": {"x": 10, "y": 0, "width": 2, "height": 2},
+        })
+    assert err_non_overlap.value.code == protocol.INVALID_PARAMS
+
+
+def test_read_pixels_accepts_group_clone_fill_layers_and_rejects_mask(tmp_path):
+    group = FakeNode("Group", "grouplayer", uuid="group", bounds=(1, 1, 2, 1), pixels=RED * 2)
+    empty_group = FakeNode("EmptyGroup", "grouplayer", uuid="empty-group", bounds=(0, 0, 0, 0))
+    clone = FakeNode("Clone", "clonelayer", uuid="clone", bounds=(0, 0, 2, 1), pixels=RED * 2)
+    fill = FakeNode("Fill", "filllayer", uuid="fill", bounds=(0, 0, 2, 1), pixels=RED * 2)
+    tmask = FakeNode("TMask", "transparencymask", uuid="tmask", bounds=(0, 0, 2, 1))
+    fmask = FakeNode("FMask", "filtermask", uuid="fmask", bounds=(0, 0, 2, 1))
+    doc = FakeDocument(
+        width=8, height=8,
+        layers=[group, empty_group, clone, fill, tmask, fmask],
+        active_node=group,
+    )
+    ops = make_ops(single_document(doc))
+
+    for uuid, expected_bounds in (("group", (1, 1, 2, 1)), ("clone", (0, 0, 2, 1)), ("fill", (0, 0, 2, 1))):
+        out = tmp_path / f"{uuid}.bin"
+        meta = ops["node.read_pixels"]({"out_path": str(out), "layer": uuid})
+        assert meta["uuid"] == uuid
+        assert (meta["x"], meta["y"], meta["width"], meta["height"]) == expected_bounds
+        assert out.read_bytes() == RED * 2
+
+    with pytest.raises(OpError) as err_empty:
+        ops["node.read_pixels"]({"out_path": str(tmp_path / "empty.bin"), "layer": "empty-group"})
+    assert err_empty.value.code == protocol.INVALID_PARAMS
+
+    for rejected in ("tmask", "fmask", "root"):
+        with pytest.raises(OpError) as err_bad:
+            ops["node.read_pixels"]({"out_path": str(tmp_path / f"{rejected}.bin"), "layer": rejected})
+        assert err_bad.value.code == protocol.UNSUPPORTED_OPERATION
+
+
+def test_read_pixels_confines_output_to_cache_and_rejects_symlinks(monkeypatch, tmp_path):
+    cache = tmp_path / "cache"
+    (cache / "pixels").mkdir(parents=True)
+    monkeypatch.setenv("KRITA_RELAY_CACHE_DIR", str(cache))
+    layer = FakeNode("Layer", bounds=(0, 0, 40, 20), pixels=b"\x00" * (40 * 20 * 4))
+    doc = FakeDocument(width=40, height=20, layers=[layer], active_node=layer)
+    ops = make_ops(single_document(doc), confine_cache_paths=True)
+    outside = tmp_path / "outside.bin"
+    with pytest.raises(OpError) as err:
+        ops["node.read_pixels"]({"out_path": str(outside)})
+    assert err.value.code == protocol.INVALID_PARAMS and not outside.exists()
+    link = cache / "pixels" / "link.bin"
+    link.symlink_to(outside)
+    with pytest.raises(OpError) as err:
+        ops["node.read_pixels"]({"out_path": str(link)})
+    assert err.value.code == protocol.INVALID_PARAMS
+    inside = cache / "pixels" / "ok.bin"
+    meta = ops["node.read_pixels"]({"out_path": str(inside)})
+    assert meta["width"] == 40 and inside.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("depth,code,gray,linear,alpha", [
+    ("U16", "H", 32896, 14146, 1),
+    ("F32", "f", 0.501960813999176, 0.21585412323474884, 2**-22),
+])
+def test_create_from_srgb_converts_before_attachment(tmp_path, depth, code, gray, linear, alpha):
+    ops, doc, _ = setup(color=("RGBA", depth, "sRGB-elle-V2-g10.icc"))
+    path = tmp_path / "source"
+    data = struct.pack("<4" + code, gray, gray, gray, alpha)
+    path.write_bytes(data)
+    meta = {**FORMAT, "color_depth": depth, "channel_order": "BGRA" if depth == "U16" else "RGBA",
+            "path": str(path), "x": 0, "y": 0, "width": 1, "height": 1, "bytes_per_pixel": len(data)}
+    params = {"type": "paintlayer", "name": "Imported", "pixels": meta}
+    with pytest.raises(OpError, match="profile"):
+        ops["node.create"](params)
+    assert not doc.calls
+    result = ops["node.create"]({**params, "convert_from_srgb": True})
+    assert result["undo_steps"] == 1 and doc.stack.done == ["Add Layer"]
+    assert doc.activeNode().pixels == struct.pack("<4" + code, linear, linear, linear, alpha)

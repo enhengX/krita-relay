@@ -1,0 +1,263 @@
+"""Exercise the CLI through the Bridge with only the socket and libkis replaced."""
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from krita_relay import app, kernel
+from krita_relay.contract.wire import protocol
+from krita_relay_bridge.dispatch import Dispatcher
+from krita_relay_bridge.ops import build_ops
+from krita_relay_bridge.ops.common import write_result
+
+from .fakes import FakeDocument, FakeNode, FakeSelection, FakeUndoStack, Selection, make_context, single_document
+
+
+class _LocalOpsClient:
+    def __init__(self, ops):
+        self._dispatcher = Dispatcher(ops)
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def call(self, op, params=None):
+        reply = self._dispatcher.handle({"op": op, "params": params or {}})
+        if not reply["ok"]:
+            raise protocol.OpError(**reply["error"])
+        return reply["result"]
+
+
+@pytest.mark.parametrize("direction,steps,expected,top", [
+    ("undo", 1, 1, "Crop"), ("undo", 5, 2, None), ("redo", 5, 1, "Scale"),
+])
+def test_actual_cli_maps_real_undo_ops_to_required_envelope(monkeypatch, tmp_path, capsys,
+                                                          direction, steps, expected, top):
+    document = FakeDocument()
+    stack = FakeUndoStack(("Crop", "Scale"))
+    if direction == "redo":
+        stack.done, stack.undone = ["Crop"], ["Scale"]
+    fake_app = single_document(document, stack)
+    ops = build_ops(make_context(fake_app))
+
+    monkeypatch.setenv("KRITA_RELAY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(kernel, "OpsClient", _LocalOpsClient(ops))
+    assert app.main(["undo", "+" + direction, "--steps", str(steps)]) == 0
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["result"]["performed"] == expected
+    assert envelope["result"]["undo_command"] == top
+    assert set(envelope["result"]) == {"document_id", "performed", "undo_command", "summary"}
+
+
+def test_cli_retains_empty_command_for_known_unnamed_history(monkeypatch, tmp_path, capsys):
+    document = FakeDocument()
+    stack = FakeUndoStack()
+    fake_app = single_document(document, stack)
+    ctx = make_context(fake_app)
+    ops = build_ops(ctx)
+    doc_id, _ = ctx.documents.resolve(None)
+    for _ in range(2):
+        document.setSelection(None)
+        write_result(ctx, doc_id, document, 1)
+
+    monkeypatch.setenv("KRITA_RELAY_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(kernel, "OpsClient", _LocalOpsClient(ops))
+    assert app.main(["undo", "+undo"]) == 0
+    assert json.loads(capsys.readouterr().out)["result"]["undo_command"] == ""
+
+
+@pytest.fixture
+def edit_document(monkeypatch, tmp_path, capsys):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=Selection))
+    monkeypatch.setenv("KRITA_RELAY_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("KRITA_RELAY_CACHE_DIR", str(tmp_path / "cache"))
+    pixels = bytes((0, 0, 255, 255, 255, 0, 0, 255)) * 32
+    layer = FakeNode("Photo", bounds=(0, 0, 8, 8), pixels=pixels)
+    doc = FakeDocument(width=8, height=8, layers=[layer], active_node=layer)
+    ops = build_ops(make_context(single_document(doc), confine_cache_paths=True))
+    monkeypatch.setattr(kernel, "OpsClient", _LocalOpsClient(ops))
+
+    def run(*args):
+        code = app.main(list(args))
+        response = json.loads(capsys.readouterr().out)
+        assert code == 0 and response["ok"], response
+        return response["result"]
+
+    return doc, layer, run
+
+
+def test_cli_creates_monochrome_mask_without_consuming_selection(edit_document):
+    doc, layer, run = edit_document
+    doc._selection = selection = FakeSelection(1, 2, 3, 4)
+    selection.mask = bytes(range(12))
+    result = run("adjust", "+monochrome")
+    mask, = layer.childNodes()
+    assert mask.source is not selection and mask.source.mask == selection.mask
+    assert mask.source._v == selection._v and doc.selection() is selection
+    assert mask.filter().configuration().props["s"] == -100
+    assert result["uuid"] == mask.uniqueId().toString().strip("{}")
+    assert result["undo_steps"] == 1
+    run("adjust", "+monochrome", "--ignore-selection")
+    assert layer.childNodes()[-1].source is layer
+
+
+@pytest.mark.parametrize("mode", ["auto", "backlight"])
+def test_cli_enhance_adjusts_midtones_on_a_new_layer(edit_document, mode):
+    doc, layer, run = edit_document
+    layer.pixels = original = bytes((64, 64, 64, 255, 192, 192, 192, 255)) * 32
+    result = run("adjust", "+enhance", "--mode", mode)
+    adjusted = doc.activeNode()
+    assert doc.rootNode().childNodes() == [layer, adjusted] and layer.pixels == original
+    assert result["undo_steps"] == len(doc.stack.done) == 1
+    if mode == "auto":
+        assert 0 < adjusted.pixels[0] < 64
+    else:
+        assert 64 < adjusted.pixels[0] < 192
+    assert 192 < adjusted.pixels[4] < 255
+    assert set(adjusted.pixels[3::4]) == {255}
+
+
+def test_cli_recolor_clips_a_document_rectangle_to_the_offset_layer(edit_document):
+    doc, layer, run = edit_document
+    layer._bounds = (2, 1, 4, 4)
+    layer.pixels = original = layer.pixels[:64]
+    rect = {"x": 1, "y": 2, "width": 3, "height": 4}
+    result = run("adjust", "+recolor", "--source-color", "#ff0000", "--target-color", "#00ff00",
+                 "--rect", json.dumps(rect))
+    assert result["bounds"] == {"x": 2, "y": 2, "width": 2, "height": 3}
+    assert doc.activeNode().pixels == bytes((0, 255, 0, 255, 255, 0, 0, 255)) * 3
+    assert layer.pixels == original and not layer.childNodes()
+    assert result["undo_steps"] == len(doc.stack.done) == 1
+
+
+def test_cli_recolor_preserves_pixels_outside_a_translucent_rectangle(edit_document):
+    doc, layer, run = edit_document
+    layer.pixels = original = bytes((0, 0, 255, 128)) + layer.pixels[4:]
+    result = run("adjust", "+recolor", "--source-color", "#ff0000", "--target-color", "#00ff00",
+                 "--rect", '{"x":0,"y":0,"width":1,"height":1}')
+    assert doc.activeNode().pixels == bytes((0, 255, 0, 128))
+    mask, = layer.childNodes()
+    assert layer.pixels == original and mask.type() == "transparencymask"
+    assert bytes(mask.pixelData(0, 0, 8, 8)) == bytes((0,)) + bytes((255,)) * 63
+    assert result["undo_steps"] == len(doc.stack.done) == 2
+
+
+def test_cli_keep_color_respects_soft_selection_values_and_holes(edit_document):
+    doc, layer, run = edit_document
+    original = layer.pixels
+    doc._selection = selection = FakeSelection(2, 3, 3, 1)
+    selection.mask = bytes((255, 0, 128))
+    result = run("adjust", "+keep-color", "--use-selection")
+    pixels = doc.activeNode().pixels
+    offset = (3 * 8 + 2) * 4
+    assert pixels[offset:offset + 4] == original[offset:offset + 4]
+    assert pixels[offset + 4:offset + 8] == bytes((29, 29, 29, 255))
+    assert pixels[offset + 8:offset + 12] == bytes((38, 38, 166, 255))
+    assert pixels[:4] == bytes((76, 76, 76, 255))
+    assert layer.pixels == original and doc.selection() is selection and not selection.calls
+    assert result["undo_steps"] == len(doc.stack.done) == 1
+
+
+def test_cli_keep_color_needs_a_selection_before_writing(edit_document, capsys):
+    doc, layer, _ = edit_document
+    assert app.main(["adjust", "+keep-color", "--use-selection"]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == protocol.INVALID_PARAMS and "select" in error["message"].lower()
+    assert doc.rootNode().childNodes() == [layer] and not doc.stack.done
+
+
+@pytest.mark.parametrize("command,gray_output", [
+    (["+remove-background"], bytes((100, 100, 100, 255))),
+    (["+line-art", "--paper", "150"], bytes((0, 0, 0, 85))),
+])
+def test_cli_extracts_transparency_and_masks_the_unmodified_source(edit_document, command, gray_output):
+    doc, layer, run = edit_document
+    layer.pixels = original = (bytes((255, 255, 255, 255)) * 3 + bytes((100, 100, 100, 255)) * 5) * 8
+    result = run("layer", *command)
+    copy = doc.activeNode()
+    assert copy.pixels == (bytes(12) + gray_output * 5) * 8
+    assert doc.rootNode().childNodes() == [layer, copy] and layer.pixels == original
+    mask, = layer.childNodes()
+    assert mask.type() == "transparencymask" and bytes(mask.pixelData(0, 0, 8, 8)) == bytes(64)
+    assert result["source_layer"] == layer.uniqueId().toString().strip("{}")
+    assert result["source_mask"] == mask.uniqueId().toString().strip("{}")
+    assert result["undo_steps"] == len(doc.stack.done) == 2
+
+
+@pytest.mark.parametrize("style", ["mosaic", "blur"])
+def test_cli_creates_a_local_patch_and_keeps_source_pixels(edit_document, style):
+    doc, layer, run = edit_document
+    original = layer.pixels
+    rect = {"x": 2, "y": 1, "width": 4, "height": 6}
+    result = run("retouch", "+pixelate", "--style", style, "--rect", json.dumps(rect))
+    assert result["bounds"] == rect
+    patch = doc.activeNode()
+    assert doc.rootNode().childNodes() == [layer, patch] and layer.pixels == original
+    assert result["source_layer"] == layer.uniqueId().toString().strip("{}")
+    assert all(0 < value < 255 for value in patch.pixels[0::4])
+    assert set(patch.pixels[3::4]) == {255} and result["undo_steps"] == 1
+
+
+def test_cli_groups_rect_and_arrow_on_one_layer_and_text_on_another(edit_document, qapp):
+    doc, layer, run = edit_document
+    items = [
+        {"kind": "rect", "rect": {"x": 1, "y": 1, "width": 3, "height": 4}},
+        {"kind": "arrow", "from_point": {"x": 7, "y": 1}, "to_point": {"x": 4, "y": 1}},
+    ]
+    shapes = run("annotate", "+shape", "--items", json.dumps(items))
+    text = run("annotate", "+text", "--text", "保存", "--x", "2", "--y", "3")
+    base, first, second = doc.rootNode().childNodes()
+    assert base is layer and any(first.pixels) and any(second.pixels)
+    assert first.uniqueId().toString().strip("{}") == shapes["uuid"]
+    assert second.uniqueId().toString().strip("{}") == text["uuid"]
+    assert shapes["undo_steps"] == text["undo_steps"] == 1
+
+
+def test_cli_spotlight_draws_one_uniform_overlay_outside_the_source(edit_document, qapp):
+    doc, layer, run = edit_document
+    original = layer.pixels
+    rect = {"x": 2, "y": 2, "width": 4, "height": 4}
+    result = run("annotate", "+spotlight", "--rect", json.dumps(rect), "--stroke-width", "1")
+    overlay = doc.activeNode()
+    assert doc.rootNode().childNodes() == [layer, overlay] and layer.pixels == original
+    assert result["undo_steps"] == 1
+    bounds = result["bounds"]
+
+    def sample(x, y):
+        offset = ((y - bounds["y"]) * bounds["width"] + x - bounds["x"]) * 4
+        return overlay.pixels[offset:offset + 4]
+
+    assert sample(0, 0) == sample(0, 2) == sample(7, 7) == bytes((0, 0, 0, 153))
+    assert sample(1, 2) == bytes((79, 213, 255, 255))
+    assert sample(2, 2) == sample(5, 5) == bytes(4)
+
+
+@pytest.mark.parametrize("options,expected", [
+    (["--border-width", "1"], {"x": 2, "y": 0, "width": 6, "height": 4}),
+    (["--border-width", "0", "--x", "500", "--y", "500"], {"x": 4, "y": 4, "width": 4, "height": 2}),
+])
+def test_cli_magnify_preserves_composite_pixels_and_adds_one_inset(edit_document, options, expected):
+    doc, layer, run = edit_document
+    original = layer.pixels
+    first, second = bytes((20, 40, 60, 0)), bytes((80, 100, 120, 128))
+    root = doc.rootNode()
+    root.pixels = (first + second) * 32
+    rect = {"x": 0, "y": 0, "width": 250, "height": 125}
+    result = run("annotate", "+magnify", "--coord-space", "norm1000", "--rect", json.dumps(rect), *options)
+    inset = doc.activeNode()
+    assert root.childNodes() == [layer, inset] and layer.pixels == original
+    assert root.projection_reads == 1 and layer.projection_reads == 0
+    assert result["source_rect"] == {"x": 0, "y": 0, "width": 2, "height": 1}
+    assert result["bounds"] == expected and result["undo_steps"] == 1
+    row = first * 2 + second * 2
+    if expected["width"] == 6:
+        white = bytes((255,)) * 4
+        assert inset.pixels == white * 6 + (white + row + white) * 2 + white * 6
+    else:
+        assert inset.pixels == row * 2

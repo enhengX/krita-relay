@@ -1,0 +1,103 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "krita-relay"
+version = "0.1.0"
+description = "Let AI agents inspect and edit Krita 5 documents on macOS with the krita-relay CLI"
+authors = [{ name = "krita-relay contributors" }]
+keywords = ["krita", "cli", "agent", "image-editing", "automation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Graphics :: Editors",
+]
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.10,<3", "numpy>=1.26", "opencv-python-headless>=4.9"]
+
+[project.urls]
+Homepage = "https://github.com/enhengX/krita-relay"
+Repository = "https://github.com/enhengX/krita-relay"
+Issues = "https://github.com/enhengX/krita-relay/issues"
+Changelog = "https://github.com/enhengX/krita-relay/blob/main/CHANGELOG.md"
+
+# The repository README embeds gallery images that are not shipped with the package.
+[project.readme]
+content-type = "text/markdown"
+text = """
+# KritaRelay
+
+KritaRelay lets a visual agent like Codex or Claude Code preview your canvas, edit layers and export PNG or JPEG files in **Krita 5 (Qt5 / PyQt5) on macOS**. You can undo the edits or keep painting in Krita.
+
+From your image project folder, install the CLI, KritaRelay Bridge and the project skill with [uv](https://docs.astral.sh/uv/getting-started/installation/). For Claude Code, append `--target claude` to the command below.
+
+```bash
+uv tool install krita-relay && krita-relay setup
+```
+
+For CLI use without a skill, run `uv tool install krita-relay && krita-relay bridge install`.
+
+Enable **KritaRelay Bridge** in Krita's Python Plugin Manager and restart Krita. Run `krita-relay doctor` to verify the connection. Open an image and try `krita-relay canvas +view` or list commands with `krita-relay schema`.
+
+[Examples and installation help](https://github.com/enhengX/krita-relay#agent-setup) · [简体中文](https://github.com/enhengX/krita-relay/blob/main/README.zh-CN.md)
+"""
+
+[project.scripts]
+krita-relay = "krita_relay.app:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "PyQt5>=5.15", "build>=1.2", "ruff>=0.11"]
+
+[tool.hatch.build]
+# Editable installs import the CLI from source. Only wheels remap the bundled resources.
+dev-mode-dirs = ["cli/src"]
+skip-excluded-dirs = true
+include = [
+    "/cli/src/krita_relay/**/*.py",
+    "/bridge/krita_relay_bridge.desktop",
+    "/bridge/krita_relay_bridge/**/*.py",
+    "/skills/krita-relay/SKILL.md",
+    "/skills/krita-relay/references/annotate.md",
+    "/skills/krita-relay/references/geometry.md",
+    "/scripts/*.py",
+    "/tests/**/*.py",
+    "/tests/README.md",
+    "/tests/cli/fixtures/**/*.json",
+    "/README.md", "/README.zh-CN.md", "/SECURITY.md", "/CHANGELOG.md", "/CONTRIBUTING.md",
+    "/pyproject.toml", "/uv.lock", "/.python-version",
+]
+
+[tool.hatch.build.targets.wheel]
+exclude = ["/scripts/", "/tests/", "/*.md", "/pyproject.toml", "/uv.lock", "/.python-version"]
+
+[tool.hatch.build.targets.wheel.sources]
+"cli/src" = ""
+"bridge" = "krita_relay/bridge_resources"
+"skills" = "krita_relay/skill_resources"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["cli/src", ".", "bridge"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = [".local", "artifacts", "docs", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["E402"]

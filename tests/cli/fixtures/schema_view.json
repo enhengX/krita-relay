@@ -1,0 +1,220 @@
+{
+  "argv": [
+    "schema",
+    "canvas",
+    "+view"
+  ],
+  "exit_code": 0,
+  "envelope": {
+    "ok": true,
+    "domain": "schema",
+    "command": "inspect",
+    "request_id": "<request_id>",
+    "result": {
+      "domain": "canvas",
+      "command": "+view",
+      "argv": [
+        "canvas",
+        "+view"
+      ],
+      "summary": "Render the canvas or isolated layer to a cached PNG with optional grid and overlays",
+      "risk": "read",
+      "forbidden_options": [],
+      "side_effect": false,
+      "params": {
+        "$defs": {
+          "FloatRegion": {
+            "additionalProperties": false,
+            "properties": {
+              "x": {
+                "title": "X",
+                "type": "number"
+              },
+              "y": {
+                "title": "Y",
+                "type": "number"
+              },
+              "width": {
+                "exclusiveMinimum": 0,
+                "title": "Width",
+                "type": "number"
+              },
+              "height": {
+                "exclusiveMinimum": 0,
+                "title": "Height",
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "title": "FloatRegion",
+            "type": "object"
+          },
+          "Region": {
+            "additionalProperties": false,
+            "properties": {
+              "x": {
+                "title": "X",
+                "type": "integer"
+              },
+              "y": {
+                "title": "Y",
+                "type": "integer"
+              },
+              "width": {
+                "exclusiveMinimum": 0,
+                "title": "Width",
+                "type": "integer"
+              },
+              "height": {
+                "exclusiveMinimum": 0,
+                "title": "Height",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "title": "Region",
+            "type": "object"
+          },
+          "ViewRegion": {
+            "additionalProperties": false,
+            "properties": {
+              "x": {
+                "title": "X",
+                "type": "number"
+              },
+              "y": {
+                "title": "Y",
+                "type": "number"
+              },
+              "width": {
+                "exclusiveMinimum": 0,
+                "title": "Width",
+                "type": "number"
+              },
+              "height": {
+                "exclusiveMinimum": 0,
+                "title": "Height",
+                "type": "number"
+              },
+              "label": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Label"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "title": "ViewRegion",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "coord_space": {
+            "default": "doc",
+            "enum": [
+              "doc",
+              "norm1000"
+            ],
+            "title": "Coord Space",
+            "type": "string"
+          },
+          "coord_region": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Region"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_size": {
+            "default": 1024,
+            "maximum": 8192,
+            "minimum": 64,
+            "title": "Max Size",
+            "type": "integer"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FloatRegion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "regions": {
+            "anyOf": [
+              {
+                "description": "2..6 regions rendered into one contact-sheet PNG (mutually exclusive with region)",
+                "items": {
+                  "$ref": "#/$defs/ViewRegion"
+                },
+                "maxItems": 6,
+                "minItems": 2,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Regions"
+          },
+          "grid": {
+            "default": false,
+            "title": "Grid",
+            "type": "boolean"
+          },
+          "show_selection": {
+            "default": false,
+            "title": "Show Selection",
+            "type": "boolean"
+          },
+          "backdrop": {
+            "default": "transparent",
+            "enum": [
+              "transparent",
+              "checker",
+              "black",
+              "white"
+            ],
+            "title": "Backdrop",
+            "type": "string"
+          }
+        },
+        "title": "ViewParams",
+        "type": "object"
+      }
+    }
+  },
+  "ops": []
+}

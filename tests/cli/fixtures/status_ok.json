@@ -1,0 +1,25 @@
+{
+  "argv": [
+    "status"
+  ],
+  "exit_code": 0,
+  "envelope": {
+    "ok": true,
+    "domain": "cli",
+    "command": "status",
+    "request_id": "<request_id>",
+    "result": {
+      "plugin_version": "0.1.0",
+      "protocol_version": 1,
+      "documents": [
+        {
+          "document_id": "doc-1",
+          "name": "Sample"
+        }
+      ]
+    }
+  },
+  "ops": [
+    "status"
+  ]
+}

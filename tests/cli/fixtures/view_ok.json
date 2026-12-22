@@ -1,0 +1,37 @@
+{
+  "argv": [
+    "canvas",
+    "+view",
+    "--doc",
+    "doc-1"
+  ],
+  "exit_code": 0,
+  "envelope": {
+    "ok": true,
+    "domain": "canvas",
+    "command": "+view",
+    "request_id": "<request_id>",
+    "result": {
+      "document_id": "doc-1",
+      "image_path": "<image_path>",
+      "width": 299,
+      "height": 167,
+      "region": {
+        "x": 17,
+        "y": 23,
+        "width": 1031,
+        "height": 577
+      },
+      "scale": 0.29000969932104753,
+      "scale_x": 0.29000969932104753,
+      "scale_y": 0.28942807625649915,
+      "has_grid": false,
+      "selection_shown": false,
+      "backdrop": "transparent",
+      "layer": null
+    }
+  },
+  "ops": [
+    "doc.render"
+  ]
+}

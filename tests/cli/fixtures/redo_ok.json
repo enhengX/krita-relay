@@ -1,0 +1,28 @@
+{
+  "argv": [
+    "undo",
+    "+redo",
+    "--doc",
+    "doc-1"
+  ],
+  "exit_code": 0,
+  "envelope": {
+    "ok": true,
+    "domain": "undo",
+    "command": "+redo",
+    "request_id": "<request_id>",
+    "result": {
+      "document_id": "doc-1",
+      "performed": 1,
+      "undo_command": null,
+      "summary": "Redo performed 1 step(s)"
+    }
+  },
+  "ops": [
+    "undo.redo"
+  ],
+  "wire_params": {
+    "document_id": "doc-1",
+    "steps": 1
+  }
+}

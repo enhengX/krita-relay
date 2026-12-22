@@ -1,0 +1,19 @@
+{
+  "argv": [
+    "--jq",
+    ".image_path",
+    "canvas",
+    "+view"
+  ],
+  "exit_code": 0,
+  "envelope": {
+    "ok": true,
+    "domain": "canvas",
+    "command": "+view",
+    "request_id": "<request_id>",
+    "result": "<image_path>"
+  },
+  "ops": [
+    "doc.render"
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "argv": [
+    "status",
+    "--doc",
+    "doc-1",
+    "--layer",
+    "target"
+  ],
+  "exit_code": 0,
+  "envelope": {
+    "ok": true,
+    "domain": "cli",
+    "command": "status",
+    "request_id": "<request_id>",
+    "result": {
+      "plugin_version": "0.1.0",
+      "protocol_version": 1,
+      "documents": [
+        {
+          "document_id": "doc-1",
+          "name": "Sample"
+        }
+      ],
+      "document_id": "doc-1",
+      "document": {
+        "document_id": "doc-1",
+        "selection": null,
+        "active_layer": "active",
+        "layers": [
+          {
+            "uuid": "active",
+            "name": "Active",
+            "type": "paintlayer",
+            "visible": true,
+            "children": []
+          },
+          {
+            "uuid": "target",
+            "name": "Target",
+            "type": "paintlayer",
+            "visible": true,
+            "children": [
+              {
+                "uuid": "local",
+                "name": "Local selection",
+                "type": "selectionmask",
+                "visible": false,
+                "children": []
+              }
+            ]
+          }
+        ]
+      },
+      "undo": {
+        "document_id": "doc-1",
+        "undo": {"available": true, "command": "Levels", "text": "Undo Levels"},
+        "redo": {"available": false, "command": "", "text": "Redo "}
+      }
+    }
+  },
+  "ops": [
+    "status",
+    "doc.info",
+    "undo.state"
+  ],
+  "wire_params": {
+    "document_id": "doc-1"
+  }
+}

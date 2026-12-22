@@ -1,0 +1,60 @@
+name: Bug report
+description: Report a reproducible bug in krita-relay or the Krita Bridge
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security issues, use **Security → Advisories → Report a vulnerability** instead of this public form. See `SECURITY.md` if the button is missing.
+
+        Please remove personal names, full file paths, and private document names from logs and command output before submitting. Use synthetic test images when possible.
+
+  - type: input
+    id: cli_version
+    attributes:
+      label: CLI / Bridge version
+      description: Output of `krita-relay --version` and the installed Bridge version.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: krita_version
+    attributes:
+      label: Krita and macOS version
+      placeholder: "Krita 5.3.2.1 on macOS 15"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal `krita-relay` command sequence and document setup (bit depth, color model, layer structure).
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the JSON envelope returned by `krita-relay` and any relevant undo stack state.
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Redacted `krita-relay doctor` output (optional)
+      description: Redact personal paths, usernames, and open document names before pasting.
+      render: json
+    validations:
+      required: false

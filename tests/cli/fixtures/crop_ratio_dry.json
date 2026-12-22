@@ -1,0 +1,34 @@
+{
+  "argv": [
+    "geometry",
+    "+crop",
+    "--aspect-ratio",
+    "16:9",
+    "--dry-run"
+  ],
+  "exit_code": 0,
+  "envelope": {
+    "ok": true,
+    "domain": "geometry",
+    "command": "+crop",
+    "request_id": "<request_id>",
+    "result": {
+      "dry_run": true,
+      "request": {
+        "domain": "geometry",
+        "command": "+crop",
+        "params": {
+          "x": null,
+          "y": null,
+          "width": null,
+          "height": null,
+          "aspect_ratio": "16:9",
+          "anchor": "center",
+          "coord_space": "doc",
+          "coord_region": null
+        }
+      }
+    }
+  },
+  "ops": []
+}

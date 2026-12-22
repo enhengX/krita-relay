@@ -1,0 +1,32 @@
+name: Feature request
+description: Propose a deterministic Krita editing command, diagnostic, or skill improvement
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `krita-relay` focuses on deterministic Krita 5 tools (`libkis`, NumPy, OpenCV, PyQt5) and companion agent skills.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow
+      description: What editing task or agent workflow is currently difficult or impossible?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the CLI flags, non-destructive default, undo behavior, or skill update you would like.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Krita version, image bit depth, or related commands.
+    validations:
+      required: false
