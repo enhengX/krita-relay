@@ -1,11 +1,11 @@
 # Changelog
 
-## 0.2.0 - Unreleased
+## 0.2.0 - 2026-12-23
 
 - Added Windows x64 support for Krita 5, including the portable build. The CLI and Bridge use local named pipes and support Unicode file paths.
 - Added Windows permission checks to `setup` and `doctor`. Set `KRITA_RELAY_PYKRITA_DIR` to install the Bridge in a custom Krita resource directory.
 - Separated Windows and Linux source tests from package checks. A manual pre-release workflow tests Python 3.11 through 3.14 on a single Mac.
-- Retry a failed PNG or JPEG export once if Krita returns false and the destination is still absent. The Bridge logs failures and successful retries without recording image names or paths.
+- Added one automatic retry for PNG and JPEG exports when Krita returns false and the destination is still absent. The Bridge logs failures and successful retries without recording image names or paths.
 
 ## 0.1.0 - 2026-12-23
 
