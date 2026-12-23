@@ -15,9 +15,8 @@ python -m pip install --no-deps -e .
 python scripts/sync_protocol.py --check
 python -m ruff check cli bridge scripts tests
 $env:QT_QPA_PLATFORM = "offscreen"
-python -m pytest -q
+python -m pytest -q --ignore=tests/cli/test_distribution.py
 Remove-Item Env:QT_QPA_PLATFORM
-uv build --python "$env:CONDA_PREFIX\python.exe"
 ```
 
 Use the native Windows Qt backend for the actual Krita application. For an editable checkout, run `python scripts/dev_install_bridge.py` to copy the plugin to `%APPDATA%\krita\pykrita`. Repeat after Bridge edits and restart Krita. Set `KRITA_RELAY_PYKRITA_DIR` to the test profile's plugin directory to override the default. Use a built wheel to test `setup` and `bridge install`, which read bundled resources.
@@ -26,17 +25,26 @@ Use the native Windows Qt backend for the actual Krita application. For an edita
 
 The locked OpenCV wheels for macOS require macOS 15 or later. On older releases, syncing the development environment may require building OpenCV from source.
 
-CI runs Python 3.11 through 3.14 on Windows and macOS 26. Automated runs use Intel Macs first. Re-running macOS jobs uses Apple silicon so a retry can get a runner from a different pool. For manual runs, **Actions → CI → Run workflow → Run on Apple silicon** controls the architecture for all attempts.
-
-Run the same checks as CI from the repository root.
+Run the source checks from the repository root.
 
 ```bash
 uv sync --locked
 uv run --locked python scripts/sync_protocol.py --check
 uv run --locked ruff check cli bridge scripts tests
-QT_QPA_PLATFORM=offscreen uv run --locked pytest -q
-uv build
+QT_QPA_PLATFORM=offscreen uv run --locked pytest -q --ignore=tests/cli/test_distribution.py
 ```
+
+## GitHub Actions
+
+| Workflow | When | Checks |
+| --- | --- | --- |
+| CI | Pull requests, pushes to `main`, default manual runs | Ubuntu checks the protocol and Ruff on Python 3.13. Windows runs source tests on 3.11 and 3.14, macOS on 3.13. |
+| CI with **Test all Python versions** | Manual | Runs source tests on Python 3.11 through 3.14 on both platforms. Neither CI mode builds distributions. |
+| Package checks and PyPI release | Manual or stable GitHub Release | Builds a wheel and source archive once on Ubuntu, runs the full compatibility suite and checks the same artifacts on Windows and macOS with Python 3.13. Manual runs never publish. |
+
+Each run uses one macOS 26 job. It tests the requested Python versions in sequence with a separate virtual environment for each. A failure is reported after all versions have been tried. Automated runs use Intel first and Apple silicon on reruns. For manual runs, the Apple silicon option selects the architecture for all attempts.
+
+To test packaging locally, run `python -m pytest -q tests/cli/test_distribution.py` in the development environment. With `KRITA_RELAY_DIST_DIR` set to a directory containing one wheel and one source archive, the tests install that wheel and independently build and install a temporary wheel from that archive. Without the variable, the tests build from a copy of the checkout with extra files to check the packaging allowlist.
 
 ## Development checks
 
@@ -50,4 +58,4 @@ Include the CLI and Krita versions, reproduction steps and checks you ran in a c
 
 Configure a [PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) for `krita-relay` using `enhengX/krita-relay`, workflow `release.yml` and GitHub environment `pypi`. Keep the version in `pyproject.toml`, the CLI, the Bridge and its desktop entry in sync. Update the changelog before tagging.
 
-After both CI matrices pass and the pull request is merged, publish a stable GitHub Release from `main` with a tag matching `v$(uv version --short)`, for example `v0.2.0`. The workflow checks the tag, builds the wheel and source archive, runs both CI matrices and publishes the checked files to PyPI. Private releases, prereleases and tag pushes alone do not publish packages.
+Use a manual package check to verify a candidate without publishing. After CI passes and the pull request is merged, publish a stable GitHub Release from `main` with a tag matching `v$(uv version --short)`, for example `v0.2.0`. The workflow verifies the tag and runs the package checks on the tagged commit. Only a stable GitHub Release in the public upstream repository can publish those verified files to PyPI. Tag pushes alone do not publish packages.

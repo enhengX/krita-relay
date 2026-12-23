@@ -6,53 +6,90 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      full:
+        description: Test all Python versions without building distributions
+        type: boolean
+        default: false
       apple_silicon:
         description: Run on Apple silicon
         type: boolean
         default: false
   workflow_call:
+    inputs:
+      distribution_artifact:
+        description: Artifact to verify with the full compatibility suite
+        type: string
+        required: true
+      apple_silicon:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked --only-dev
+      - name: Check protocol sync
+        run: uv run --no-sync python scripts/sync_protocol.py --check
+      - name: Lint
+        run: uv run --no-sync ruff check cli bridge scripts tests
+
+  macos:
     # Retry on a different runner pool when Intel Macs are unavailable.
     # Manual runs keep the architecture selected by the maintainer.
     runs-on: >-
       ${{ (inputs.apple_silicon || (github.event_name != 'workflow_dispatch' && github.run_attempt > 1))
           && 'macos-26' || 'macos-26-intel' }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
         with:
-          python-version: ${{ matrix.python-version }}
           enable-cache: true
 
-      - name: Sync dependencies
-        run: uv sync --locked
-
-      - name: Check protocol sync
-        run: uv run --locked python scripts/sync_protocol.py --check
-
-      - name: Lint
-        run: uv run --locked ruff check cli bridge scripts tests
-
-      - name: Run tests
+      # A matrix would request a new Mac for each version, even with max-parallel: 1.
+      - name: Run source tests in isolated environments
         env:
-          QT_QPA_PLATFORM: offscreen
-        run: uv run --locked pytest -q
+          PYTHON_VERSIONS: ${{ (inputs.full || inputs.distribution_artifact) && '3.11 3.12 3.13 3.14' || '3.13' }}
+          PYTHONPATH: ${{ github.workspace }}/cli/src
+        run: |
+          failed=()
+          for version in $PYTHON_VERSIONS; do
+            echo "::group::Python $version"
+            export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/venv-$version"
+            if ! uv sync --locked --no-install-project --python "$version" ||
+               ! "$UV_PROJECT_ENVIRONMENT/bin/python" -m pytest -q --ignore=tests/cli/test_distribution.py; then
+              failed+=("$version")
+            fi
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            echo "::error::Failed Python versions: ${failed[*]}"
+            exit 1
+          fi
 
-      - name: Build distributions
-        run: uv build
+      - uses: actions/download-artifact@v8
+        if: inputs.distribution_artifact
+        with:
+          name: ${{ inputs.distribution_artifact }}
+          path: dist/
+      - name: Verify distributions on Python 3.13
+        if: inputs.distribution_artifact
+        env:
+          KRITA_RELAY_DIST_DIR: ${{ github.workspace }}/dist
+        run: |
+          "$RUNNER_TEMP/venv-3.13/bin/python" -m pytest -q tests/cli/test_distribution.py
 
   windows:
     runs-on: windows-2025
@@ -60,11 +97,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: >-
+          ${{ fromJSON((inputs.full || inputs.distribution_artifact)
+              && '["3.11","3.12","3.13","3.14"]' || '["3.11","3.14"]') }}
+    env:
+      QT_QPA_PLATFORM: offscreen
     defaults:
       run:
         shell: pwsh
     steps:
+      - name: Keep the same line endings as the Ubuntu package builder
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v6
 
       - uses: conda-incubator/setup-miniconda@v4
@@ -82,19 +125,19 @@ jobs:
           uv export --python "$env:CONDA_PREFIX\python.exe" --locked --no-emit-project --quiet --output-file "$env:RUNNER_TEMP\requirements.txt"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install -r "$env:RUNNER_TEMP\requirements.txt"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m pip install --no-deps -e .
 
-      - name: Check protocol sync
-        run: python scripts/sync_protocol.py --check
-
-      - name: Lint
-        run: python -m ruff check cli bridge scripts tests
-
-      - name: Run tests
+      - name: Run source tests
         env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q
+          PYTHONPATH: ${{ github.workspace }}\cli\src
+        run: python -m pytest -q --ignore=tests/cli/test_distribution.py
 
-      - name: Build distributions
-        run: uv build --python "$env:CONDA_PREFIX\python.exe"
+      - uses: actions/download-artifact@v8
+        if: inputs.distribution_artifact && matrix.python-version == '3.13'
+        with:
+          name: ${{ inputs.distribution_artifact }}
+          path: dist/
+      - name: Verify distributions
+        if: inputs.distribution_artifact && matrix.python-version == '3.13'
+        env:
+          KRITA_RELAY_DIST_DIR: ${{ github.workspace }}\dist
+        run: python -m pytest -q tests/cli/test_distribution.py

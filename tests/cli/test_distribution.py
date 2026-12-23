@@ -71,14 +71,8 @@ def run(argv, *, cwd, env):
     return result.stdout
 
 
-@pytest.mark.parametrize("build_path", ["wheel", "sdist-wheel"])
-def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, build_path):
-    env = {key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "VIRTUAL_ENV"}}
-    env["PYTHONNOUSERSITE"] = "1"
-    dist = tmp_path / "dist"
-    dist.mkdir()
-    uv = shutil.which("uv")
-    assert uv
+def stage_checkout(tmp_path):
+    """Exercise the package allowlist when testing directly from a checkout."""
     build_source = tmp_path / "source"
     shutil.copytree(ROOT, build_source, ignore=shutil.ignore_patterns(
         ".*", "__pycache__", "dist", "docs", "artifacts", "local", "AGENTS.md",
@@ -99,13 +93,27 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
         path = build_source / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("Private test file")
-    if build_path == "wheel":
-        run([uv, "build", "--wheel", "--out-dir", dist], cwd=build_source, env=env)
+    return build_source
+
+
+@pytest.mark.parametrize("build_path", ["wheel", "sdist-wheel"])
+def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, build_path):
+    env = {key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "VIRTUAL_ENV"}}
+    env["PYTHONNOUSERSITE"] = "1"
+    uv = shutil.which("uv")
+    assert uv
+    if "KRITA_RELAY_DIST_DIR" in env:
+        # CI must exercise the files intended for publication. Never replace a missing artifact.
+        dist = Path(env.pop("KRITA_RELAY_DIST_DIR"))
     else:
-        run([uv, "build", "--sdist", "--out-dir", dist], cwd=build_source, env=env)
+        dist = tmp_path / "dist"
+        kind = "--wheel" if build_path == "wheel" else "--sdist"
+        run([uv, "build", kind, "--out-dir", dist], cwd=stage_checkout(tmp_path), env=env)
+    if build_path == "sdist-wheel":
+        sdist, = dist.glob("*.tar.gz")
         unpack = tmp_path / "unpack"
         unpack.mkdir()
-        with tarfile.open(next(dist.glob("*.tar.gz"))) as archive:
+        with tarfile.open(sdist) as archive:
             archive.extractall(unpack, filter="data")
         source = next(unpack.iterdir())
         # Hatchling includes the repository's ignore file in source distributions.
@@ -128,12 +136,14 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
             assert not (source / name).exists()
         assert not any(p.name == "__pycache__" or p.suffix == ".pyc" or p.name == ".DS_Store"
                        for p in source.rglob("*"))
+        # Only the temporary test install uses this rebuilt wheel.
+        dist = tmp_path / "from-sdist"
         run([uv, "build", "--wheel", "--out-dir", dist], cwd=source, env=env)
+    wheel, = dist.glob("*.whl")
     venv = tmp_path / "release"
     run([uv, "venv", "--python", sys.executable, venv], cwd=tmp_path, env=env)
     scripts = venv / ("Scripts" if os.name == "nt" else "bin")
     python = scripts / ("python.exe" if os.name == "nt" else "python")
-    wheel = next(dist.glob("*.whl"))
     with ZipFile(wheel) as archive:
         members = archive.namelist()
         top_levels = {name.split("/", 1)[0] for name in members}

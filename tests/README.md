@@ -1,6 +1,8 @@
 # Tests
 
-On Windows, use the [Conda development environment](../CONTRIBUTING.md#windows-with-conda) and run `python -m pytest -q`. On macOS run `QT_QPA_PLATFORM=offscreen uv run --locked pytest -q`. Qt runs offscreen in tests. The suite uses local named pipes on Windows and Unix sockets on macOS. Tests that need Windows symlink privileges skip when those privileges are unavailable. Distribution tests build and install packages with uv in temporary directories.
+Use the [development environment](../CONTRIBUTING.md) and run `python -m pytest -q --ignore=tests/cli/test_distribution.py` for the source tests. On macOS use `QT_QPA_PLATFORM=offscreen uv run --locked pytest -q --ignore=tests/cli/test_distribution.py`. The suite uses local named pipes on Windows and Unix sockets on macOS. Tests that need Windows symlink privileges skip when those privileges are unavailable.
+
+Run `python -m pytest -q tests/cli/test_distribution.py` separately for [package checks](../CONTRIBUTING.md#github-actions). A plain `python -m pytest -q` includes both suites.
 
 - `cli/` covers command parsing, image calculations, responses, socket delivery and installation.
 - `contract/` checks the registry and the generated Bridge protocol.
