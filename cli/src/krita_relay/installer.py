@@ -9,6 +9,7 @@ import shutil
 import stat
 import sys
 import tarfile
+import time
 import uuid
 
 from krita_relay.contract.wire import protocol
@@ -204,6 +205,22 @@ def _remove_path(path: Path) -> None:
         shutil.rmtree(path)
 
 
+def _replace_path(source: Path, target: Path, deadline_mono: float | None = None) -> None:
+    # On Windows a handle on a newly written file can briefly block a directory
+    # rename. Preserve the original OSError so the caller can roll back a swap.
+    for delay in (0.02, 0.05, 0.1, 0.2):
+        try:
+            os.replace(source, target)
+            return
+        except OSError as exc:
+            if sys.platform != "win32" or getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            if deadline_mono is not None and protocol.monotonic() + delay >= deadline_mono:
+                raise
+            time.sleep(delay)
+    os.replace(source, target)
+
+
 def install_bridge(*, deadline_mono: float | None = None):
     source = resources.files("krita_relay").joinpath("bridge_resources")
     if not all(source.joinpath(name).is_dir() if "." not in name else source.joinpath(name).is_file()
@@ -232,9 +249,9 @@ def install_bridge(*, deadline_mono: float | None = None):
             protocol.remaining(deadline_mono)
         for stage, target, backup in staged:
             if target.exists() or target.is_symlink():
-                os.replace(target, backup)
+                _replace_path(target, backup, deadline_mono)
                 backups.append(backup)
-            os.replace(stage, target)
+            _replace_path(stage, target, deadline_mono)
             installed.append(target)
     except protocol.OpError:
         for stage, _, _ in staged:
@@ -401,9 +418,9 @@ def install_skill(
         if deadline_mono is not None:
             protocol.remaining(deadline_mono)
         if target_path.exists() or target_path.is_symlink():
-            os.replace(target_path, backup)
+            _replace_path(target_path, backup, deadline_mono)
             backups.append(backup)
-        os.replace(stage, target_path)
+        _replace_path(stage, target_path, deadline_mono)
         installed.append(target_path)
     except protocol.OpError:
         try:
@@ -473,9 +490,9 @@ def _rollback(staged, installed, backups):
         try:
             # Move the new version aside so cleanup failures cannot block restoration.
             if target in installed:
-                os.replace(target, stage)
+                _replace_path(target, stage)
             if backup in backups:
-                os.replace(backup, target)
+                _replace_path(backup, target)
         except OSError as exc:
             hint = f" (backup still at {backup})" if backup in backups and (backup.exists() or backup.is_symlink()) else ""
             errors.append(f"Cannot restore {target}: {exc}{hint}")

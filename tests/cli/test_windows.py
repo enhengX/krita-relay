@@ -27,6 +27,57 @@ def test_default_paths_and_wire_clock(tmp_path, monkeypatch):
     assert protocol.monotonic is time.perf_counter
 
 
+@pytest.mark.parametrize("winerror", [5, 32, 33])
+def test_skill_install_retries_a_transient_windows_rename_error(tmp_path, monkeypatch, winerror):
+    replace = os.replace
+    attempts = []
+
+    def busy_once(source, target):
+        attempts.append((source, target))
+        if len(attempts) == 1:
+            raise OSError(0, "busy", str(source), winerror)
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", busy_once)
+    result = installer.install_skill(dest=str(tmp_path))
+    assert result["installed"] and attempts[0] == attempts[1]
+    assert (tmp_path / installer.SKILL_NAME / "SKILL.md").is_file()
+
+
+def test_skill_install_rolls_back_a_persistent_windows_lock(tmp_path, monkeypatch):
+    installer.install_skill(dest=str(tmp_path))
+    skill = tmp_path / installer.SKILL_NAME / "SKILL.md"
+    original = skill.read_bytes() + b"\nLocal notes\n"
+    skill.write_bytes(original)
+    replace = os.replace
+    attempts = []
+
+    def locked_stage(source, target):
+        if ".stage-" in source.name:
+            attempts.append(source)
+            raise OSError(0, "busy", str(source), 5)
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", locked_stage)
+    with pytest.raises(protocol.OpError, match="WinError 5"):
+        installer.install_skill(dest=str(tmp_path))
+    assert 1 < len(attempts) <= 5
+    assert skill.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [skill.parent]
+
+
+@pytest.mark.parametrize("winerror,expired", [(5, True), (3, False)])
+def test_rename_respects_deadline_and_unrelated_errors(tmp_path, monkeypatch, winerror, expired):
+    def fail(source, target):
+        raise OSError(0, "failed", str(source), winerror)
+
+    monkeypatch.setattr(os, "replace", fail)
+    monkeypatch.setattr(time, "sleep", lambda _: pytest.fail("unexpected retry"))
+    with pytest.raises(OSError) as exc:
+        installer._replace_path(tmp_path / "a", tmp_path / "b", 0 if expired else None)
+    assert exc.value.winerror == winerror
+
+
 def test_private_path_checks_token_owner_and_acl_independently(tmp_path, monkeypatch):
     import ntsecuritycon
     import win32security as security
