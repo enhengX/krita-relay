@@ -11,7 +11,7 @@ from .protocol import OpError
 
 log = logging.getLogger("krita_relay_bridge")
 Op = Callable[[dict], dict]
-DEADLINE_OPS = frozenset({"node.create", "fill.create", "annotate.render",
+DEADLINE_OPS = frozenset({"node.create", "fill.create", "annotate.render", "doc.export",
                          "undo.undo", "undo.redo"})
 
 

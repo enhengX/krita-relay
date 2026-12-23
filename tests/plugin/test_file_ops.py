@@ -78,34 +78,118 @@ def test_open_failure_closes_unshown_document_and_restores_batch(tmp_path):
     assert opened.closed and not app._batch
 
 
-@pytest.mark.parametrize("exported", [True, False, RuntimeError("failed")])
-def test_export_restores_batch_and_preserves_source_path(tmp_path, monkeypatch, exported):
+@pytest.fixture
+def export_doc(monkeypatch):
     monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
     doc = FakeDocument()
     doc.batchmode = lambda: doc._batch
     doc.setBatchmode = lambda value: setattr(doc, "_batch", value)
+    return doc
+
+
+@pytest.mark.parametrize("exported", [True, False, RuntimeError("failed")])
+def test_export_restores_batch_and_preserves_source_path(tmp_path, export_doc, exported, caplog):
+    doc = export_doc
+    calls = []
+
     def export(path, info):
         assert doc._batch
+        calls.append(path)
         if isinstance(exported, Exception):
             raise exported
         return exported
+
     doc.exportImage = export
     op = make_ops(single_document(doc))["doc.export"]
     original = doc.fileName()
+    path = str(tmp_path / "result.png")
     if exported is True:
-        assert op({"path": str(tmp_path / "result.png")})["undo_steps"] == 0
+        assert op({"path": path})["undo_steps"] == 0
+        assert not caplog.records
     else:
-        with pytest.raises((OpError, RuntimeError)):
-            op({"path": str(tmp_path / "result.png")})
+        with pytest.raises(OpError) as error:
+            op({"path": path})
+        assert error.value.code == protocol.OPERATION_FAILED
+        assert caplog.records[-1].levelname == "ERROR"
+        assert ("attempt=2" if exported is False else "RuntimeError") in caplog.text
+        assert "result.png" not in caplog.text
+    assert calls == [path] * (2 if exported is False else 1)
     assert not doc._batch and doc.fileName() == original
 
 
+@pytest.mark.parametrize("extension", ["png", "JPEG"])
+def test_retry_exports_only_the_original_document(tmp_path, export_doc, extension, caplog):
+    caplog.set_level("INFO", logger="krita_relay_bridge")
+    doc = export_doc
+    app = single_document(doc)
+    target = tmp_path / f"私密 图片.{extension}"
+    calls = []
+
+    def export(path, info):
+        assert doc.batchmode() and path == str(target)
+        calls.append(info)
+        if len(calls) == 1:
+            return False
+        Path(path).write_bytes(b"ok")
+        return True
+
+    def switch_active():
+        assert not doc.batchmode() and doc.wait_calls == 1
+        app.activeDocument = lambda: FakeDocument("other.png")
+
+    doc.exportImage = export
+    result = make_ops(app, switch_active)["doc.export"]({"path": str(target)})
+    assert target.read_bytes() == b"ok" and not doc.batchmode()
+    assert len(calls) == 2 and calls[0] is not calls[1]
+    assert result["undo_steps"] == 0 and result["path"] == str(target)
+    assert [r.levelname for r in caplog.records] == ["WARNING", "INFO"]
+    assert "retry succeeded" in caplog.text and result["document_id"] in caplog.text
+    assert target.name not in caplog.text and str(tmp_path) not in caplog.text
+
+
+@pytest.mark.parametrize("change", ["existing", "partial", "created", "closed", "expired"])
+def test_retry_stops_if_unsafe(tmp_path, export_doc, change, monkeypatch, caplog):
+    doc = export_doc
+    target = tmp_path / "private.png"
+    calls = []
+    now = 1
+    monkeypatch.setattr(protocol, "monotonic", lambda: now)
+    if change == "existing":
+        target.write_bytes(b"original")
+
+    def export(path, info):
+        calls.append(path)
+        if change == "partial":
+            target.write_bytes(b"partial")
+        return False
+
+    def on_events():
+        nonlocal now
+        if change == "created":
+            target.write_bytes(b"external")
+        elif change == "closed":
+            doc.close()
+        elif change == "expired":
+            now = 3
+
+    doc.exportImage = export
+    op = make_ops(single_document(doc), on_events)["doc.export"]
+    with pytest.raises(OpError) as error:
+        op({"path": str(target), "overwrite": change == "existing"}, deadline_mono=2)
+    codes = {"closed": protocol.DOCUMENT_CLOSED, "expired": protocol.TIMEOUT}
+    assert error.value.code == codes.get(change, protocol.OPERATION_FAILED)
+    assert calls == [str(target)] and not doc.batchmode()
+    assert caplog.records[-1].levelname == "ERROR" and target.name not in caplog.text
+    contents = {"existing": b"original", "partial": b"partial", "created": b"external"}
+    if change in contents:
+        assert target.read_bytes() == contents[change]
+    else:
+        assert not target.exists()
+
+
 @pytest.fixture
-def export_op(monkeypatch):
-    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
-    doc = FakeDocument()
-    doc.batchmode = lambda: doc._batch
-    doc.setBatchmode = lambda value: setattr(doc, "_batch", value)
+def export_op(export_doc):
+    doc = export_doc
 
     def export(path, info):
         assert doc.batchmode()
@@ -153,14 +237,11 @@ def test_export_rejects_non_boolean_overwrite(export_op, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows exports inherit ACLs, not POSIX mode bits")
-def test_export_normalizes_private_0600_mode_to_umask_or_prior_mode(tmp_path, monkeypatch):
+def test_export_normalizes_private_0600_mode_to_umask_or_prior_mode(tmp_path, export_doc):
     import os
     import stat
 
-    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
-    doc = FakeDocument()
-    doc.batchmode = lambda: doc._batch
-    doc.setBatchmode = lambda value: setattr(doc, "_batch", value)
+    doc = export_doc
 
     def private_export(path, info):
         Path(path).write_bytes(b"exported")

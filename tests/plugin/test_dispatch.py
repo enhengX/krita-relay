@@ -29,8 +29,8 @@ def test_op_error_is_passed_through():
                         "error": {"code": "NODE_NOT_FOUND", "message": "no layer named x"}}
 
 
-@pytest.mark.parametrize("op", ["annotate.render", "node.create", "fill.create", "undo.undo", "undo.redo"])
-def test_native_move_handlers_receive_the_absolute_queue_deadline(op):
+@pytest.mark.parametrize("op", ["annotate.render", "node.create", "fill.create", "doc.export", "undo.undo", "undo.redo"])
+def test_handlers_receive_the_absolute_queue_deadline(op):
     calls, replies = [], []
 
     def edit(params, *, deadline_mono):
