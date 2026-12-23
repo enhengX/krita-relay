@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "krita-relay"
-version = "0.1.0"
-description = "Let AI agents inspect and edit Krita 5 documents on macOS with the krita-relay CLI"
+version = "0.2.0"
+description = "Let AI agents inspect and edit Krita 5 documents on macOS and Windows with the krita-relay CLI"
 authors = [{ name = "KritaRelay contributors" }]
 keywords = ["krita", "cli", "agent", "image-editing", "automation"]
 classifiers = [
@@ -13,6 +13,7 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -23,7 +24,10 @@ classifiers = [
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2.10,<3", "numpy>=1.26", "opencv-python-headless>=4.9"]
+dependencies = [
+    "pydantic>=2.10,<3", "numpy>=1.26", "opencv-python-headless>=4.9",
+    "pywin32>=306; sys_platform == 'win32'",
+]
 
 [project.urls]
 Homepage = "https://github.com/enhengX/krita-relay"
@@ -37,17 +41,18 @@ content-type = "text/markdown"
 text = """
 # KritaRelay
 
-KritaRelay lets a visual agent like Codex or Claude Code preview your canvas, edit layers and export PNG or JPEG files in **Krita 5 (Qt5 / PyQt5) on macOS**. You can undo the edits or keep painting in Krita.
+KritaRelay lets a visual agent like Codex or Claude Code preview your canvas, edit layers and export PNG or JPEG files in **Krita 5 (Qt5 / PyQt5) on macOS and Windows x64**. You can undo the edits or keep painting in Krita.
 
-From your image project folder, install the CLI, KritaRelay Bridge and the project skill with [uv](https://docs.astral.sh/uv/getting-started/installation/). For Claude Code, append `--target claude` to the command below.
+From your image project folder, install the CLI, KritaRelay Bridge and the project skill with [uv](https://docs.astral.sh/uv/getting-started/installation/). For Claude Code, append `--target claude` to the second command.
 
 ```bash
-uv tool install krita-relay && krita-relay setup
+uv tool install krita-relay
+krita-relay setup
 ```
 
 The skill goes in `.agents/skills/krita-relay/` for Codex or `.claude/skills/krita-relay/` for Claude Code. Add `--scope global` to `setup` to share it across projects. To add just the skill to a new project, run `krita-relay skill install` with the same target.
 
-For CLI use without a skill, run `uv tool install krita-relay && krita-relay bridge install`.
+For CLI use without a skill, replace the second command with `krita-relay bridge install`.
 
 Start or restart Krita. Enable **KritaRelay Bridge** in the Python Plugin Manager and restart Krita. Run `krita-relay doctor` to verify the connection. Open an image and try `krita-relay canvas +view` or list commands with `krita-relay schema`.
 
@@ -60,7 +65,14 @@ Thanks to the [Krita](https://invent.kde.org/graphics/krita) and [KritaPilot](ht
 krita-relay = "krita_relay.app:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "PyQt5>=5.15", "build>=1.2", "ruff>=0.11"]
+dev = [
+    "pytest>=8", "build>=1.2", "ruff>=0.11",
+    # The Windows runtime is 5.15.2. PyQt5 5.15.12 misses its plugin directory in Conda.
+    "PyQt5==5.15.11; sys_platform == 'win32'",
+    "PyQt5-Qt5==5.15.2; sys_platform == 'win32'",
+    "PyQt5>=5.15; sys_platform != 'win32'",
+    "PyQt5-Qt5>5.15.2; sys_platform != 'win32'",
+]
 
 [tool.hatch.build]
 # Editable installs import the CLI from source. Only wheels remap the bundled resources.

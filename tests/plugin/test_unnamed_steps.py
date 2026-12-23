@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 
 import pytest
 
@@ -319,7 +318,7 @@ def test_queue_deadline_limits_native_actions(monkeypatch, direction, steps, all
 
     def clock():
         return now[0]
-    monkeypatch.setattr(protocol, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(protocol, "monotonic", clock)
 
     def expire():
         now[0] = 3.0

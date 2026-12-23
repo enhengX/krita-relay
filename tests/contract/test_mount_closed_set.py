@@ -52,14 +52,14 @@ def test_command_effects_and_target_restrictions():
         assert schema["forbidden_options"] == expected_forbidden
 
 
-def test_command_models_round_trip():
+def test_command_models_round_trip(tmp_path):
     samples = {
         ("cli", "batch"): {"steps": [{"domain": "canvas", "command": "+analyze"}]},
         ("canvas", "+view"): {"grid": True, "show_selection": True, "backdrop": "checker"},
         ("canvas", "+sample-color"): {"x": 10, "y": 25},
         ("canvas", "+find-color"): {"color": "#998800"},
         ("layer", "+fill"): {"color": "#ffffff", "position": "bottom"},
-        ("layer", "+import"): {"path": "/tmp/in.png", "scale": 0.5, "position": "top"},
+        ("layer", "+import"): {"path": str(tmp_path / "in.png"), "scale": 0.5, "position": "top"},
         ("adjust", "+monochrome"): {"ignore_selection": True},
         ("adjust", "+recolor"): {"source_color": "#FFCC00", "target_color": "#2266FF"},
         ("adjust", "+replace-color"): {"source_color": "#000000", "target_color": "#FFFFFF"},
@@ -74,8 +74,8 @@ def test_command_models_round_trip():
         ("retouch", "+pixelate"): {"rect": {"x": 0, "y": 0, "width": 8, "height": 8}, "style": "blur"},
         ("annotate", "+text"): {"text": "Label", "x": 10, "y": 20, "stroke_color": "#000000", "stroke_width": 2.0},
         ("annotate", "+shape"): {"kind": "arrow", "from_point": {"x": 0, "y": 0}, "to_point": {"x": 20, "y": 10}},
-        ("file", "+open"): {"path": "/tmp/in.png"},
-        ("file", "+export"): {"path": "/tmp/out.png", "overwrite": True},
+        ("file", "+open"): {"path": str(tmp_path / "in.png")},
+        ("file", "+export"): {"path": str(tmp_path / "out.png"), "overwrite": True},
         ("undo", "+undo"): {"steps": 2},
         ("undo", "+redo"): {},
         ("schema", "list"): {"full": True},

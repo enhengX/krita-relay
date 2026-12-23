@@ -13,7 +13,12 @@ from .version import __version__
 
 def _permission_error(path: Path, expected: int):
     if sys.platform == "win32":
-        raise protocol.OpError(protocol.OPERATION_FAILED, "Cannot confirm the required current-user ACLs on Windows")
+        from .windows import check_private_path
+        try:
+            check_private_path(path)
+        except OSError as exc:
+            raise protocol.OpError(protocol.OPERATION_FAILED, f"Cannot confirm required permissions: {exc}") from None
+        return
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode):
         raise protocol.OpError(protocol.OPERATION_FAILED, f"Unexpected symlink in private path: {path}")

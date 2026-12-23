@@ -15,13 +15,19 @@ PIXEL_TTL_SECONDS = 24 * 60 * 60
 
 def ensure_private_dir(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        from .windows import check_private_path
+        check_private_path(path)
+    else:
         path.chmod(0o700)
     return path
 
 
 def private_file(path: Path) -> Path:
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        from .windows import check_private_path
+        check_private_path(path)
+    else:
         path.chmod(0o600)
     return path
 

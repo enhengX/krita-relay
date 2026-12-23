@@ -5,15 +5,12 @@ import base64
 import json
 import os
 from pathlib import Path
-import socketserver
 import subprocess
 import sys
-import tempfile
-import threading
 
 import pytest
 
-from krita_relay.contract.wire import protocol
+from socket_bridge import socket_bridge
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,9 +20,7 @@ PNG = base64.b64decode(
 
 
 @pytest.fixture
-def integration_bridge():
-    temporary = tempfile.TemporaryDirectory(prefix="krita-relay-it-", dir="/tmp")
-    tmp_path = Path(temporary.name)
+def integration_bridge(tmp_path):
     config = tmp_path / "config"
     cache = tmp_path / "cache"
     config.mkdir(mode=0o700)
@@ -39,69 +34,52 @@ def integration_bridge():
                        "visible": True, "children": []}]},
     ]
 
-    class Handler(socketserver.StreamRequestHandler):
-        def handle(self):
-            connection = object()
-            for line in self.rfile:
-                message = protocol.decode(line)
-                state["calls"].append({**message, "_connection": connection})
-                params, op = message["params"], message["op"]
-                result = {}
-                if op == "hello":
-                    result = {"protocol_version": 1, "plugin_version": "0.1.0"}
-                elif op == "status":
-                    result = {"protocol_version": 1, "plugin_version": "0.1.0", "documents": [
-                        {"document_id": "doc-integration", "name": "CLI integration", "width": state["width"], "height": state["height"]}]}
-                elif op == "doc.info":
-                    result = {"document_id": "doc-integration", "width": state["width"], "height": state["height"],
-                              "selection": state["selection"], "active_layer": "active", "layers": state["layers"]}
-                elif op == "doc.open":
-                    result = {"document_id": "new-doc", "undo_steps": 0}
-                elif op == "undo.state":
-                    result = {"document_id": "doc-integration", "undo": {
-                        "available": bool(state["history"]), "command": "Edit" if state["history"] else "",
-                        "text": "Undo Edit" if state["history"] else "Undo "},
-                        "redo": {"available": False, "command": "", "text": "Redo "}}
-                elif op == "doc.render":
-                    Path(params["out_path"]).write_bytes(PNG)
-                    region = params.get("region") or {"x": 0, "y": 0, "width": state["width"], "height": state["height"]}
-                    result = {"document_id": "doc-integration", "path": params["out_path"], "image_width": 1,
-                              "image_height": 1, "region": region, "scale": 1 / region["width"],
-                              "scale_x": 1 / region["width"], "scale_y": 1 / region["height"],
-                              "has_grid": params.get("grid", False), "selection_shown": False,
-                              "backdrop": params.get("backdrop", "transparent"), "layer": params.get("layer")}
-                elif op == "doc.export":
-                    result = {"document_id": params["document_id"], "path": params["path"],
-                              "undo_steps": 0, "undo_command": None}
-                elif op in {"filter.create_mask", "doc.crop"}:
-                    state["history"].append((state["width"], state["height"]))
-                    if op == "doc.crop":
-                        state["width"], state["height"] = params["width"], params["height"]
-                    result = {"document_id": "doc-integration", "undo_steps": 1, "undo_command": "Edit"}
-                elif op == "undo.undo":
-                    performed = 0
-                    while state["history"] and performed < params["steps"]:
-                        state["width"], state["height"] = state["history"].pop()
-                        performed += 1
-                    result = {"document_id": "doc-integration", "performed": performed,
-                              "undo": {"available": bool(state["history"]),
-                                       "command": "Edit" if state["history"] else "", "text": "Undo "},
-                              "redo": {"available": bool(performed), "command": "Edit" if performed else "", "text": "Redo "}}
-                self.wfile.write(protocol.encode(protocol.success(message["id"], result)))
-                self.wfile.flush()
+    def handler(message, connection):
+        state["calls"].append({**message, "_connection": connection})
+        params, op = message["params"], message["op"]
+        result = {}
+        if op == "hello":
+            result = {"protocol_version": 1, "plugin_version": "0.1.0"}
+        elif op == "status":
+            result = {"protocol_version": 1, "plugin_version": "0.1.0", "documents": [
+                {"document_id": "doc-integration", "name": "CLI integration", "width": state["width"], "height": state["height"]}]}
+        elif op == "doc.info":
+            result = {"document_id": "doc-integration", "width": state["width"], "height": state["height"],
+                      "selection": state["selection"], "active_layer": "active", "layers": state["layers"]}
+        elif op == "doc.open":
+            result = {"document_id": "new-doc", "undo_steps": 0}
+        elif op == "undo.state":
+            result = {"document_id": "doc-integration", "undo": {
+                "available": bool(state["history"]), "command": "Edit" if state["history"] else "",
+                "text": "Undo Edit" if state["history"] else "Undo "},
+                "redo": {"available": False, "command": "", "text": "Redo "}}
+        elif op == "doc.render":
+            Path(params["out_path"]).write_bytes(PNG)
+            region = params.get("region") or {"x": 0, "y": 0, "width": state["width"], "height": state["height"]}
+            result = {"document_id": "doc-integration", "path": params["out_path"], "image_width": 1,
+                      "image_height": 1, "region": region, "scale": 1 / region["width"],
+                      "scale_x": 1 / region["width"], "scale_y": 1 / region["height"],
+                      "has_grid": params.get("grid", False), "selection_shown": False,
+                      "backdrop": params.get("backdrop", "transparent"), "layer": params.get("layer")}
+        elif op == "doc.export":
+            result = {"document_id": params["document_id"], "path": params["path"],
+                      "undo_steps": 0, "undo_command": None}
+        elif op in {"filter.create_mask", "doc.crop"}:
+            state["history"].append((state["width"], state["height"]))
+            if op == "doc.crop":
+                state["width"], state["height"] = params["width"], params["height"]
+            result = {"document_id": "doc-integration", "undo_steps": 1, "undo_command": "Edit"}
+        elif op == "undo.undo":
+            performed = 0
+            while state["history"] and performed < params["steps"]:
+                state["width"], state["height"] = state["history"].pop()
+                performed += 1
+            result = {"document_id": "doc-integration", "performed": performed,
+                      "undo": {"available": bool(state["history"]),
+                               "command": "Edit" if state["history"] else "", "text": "Undo "},
+                      "redo": {"available": bool(performed), "command": "Edit" if performed else "", "text": "Redo "}}
+        return result
 
-    class Server(socketserver.ThreadingUnixStreamServer):
-        daemon_threads = True
-
-    address = str(tmp_path / "bridge.sock")
-    server = Server(address, Handler)
-    Path(address).chmod(0o600)
-    discovery = config / "bridge.json"
-    discovery.write_text(json.dumps({"address": address, "pid": os.getpid(),
-                                     "plugin_version": "0.1.0", "protocol_version": 1}))
-    discovery.chmod(0o600)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
     env = {**os.environ, "HOME": str(tmp_path), "KRITA_RELAY_CONFIG_DIR": str(config),
            "KRITA_RELAY_CACHE_DIR": str(cache),
            "PYTHONPATH": os.pathsep.join((str(ROOT / "cli/src"), str(ROOT)))}
@@ -115,13 +93,8 @@ def integration_bridge():
         assert (process.returncode == 0) is ok, process.stderr
         return data
 
-    try:
+    with socket_bridge(config, handler):
         yield state, run, config, cache
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=3)
-        temporary.cleanup()
 
 
 @pytest.mark.parametrize("opening", [False, True])
@@ -132,7 +105,7 @@ def test_batch_keeps_one_document_connection_and_deadline(integration_bridge, op
         {"domain": "file", "command": "+export", "params": {"path": str(config.parent / "out.png")}},
     ]
     if opening:
-        steps.insert(0, {"domain": "file", "command": "+open", "params": {"path": "/tmp/in.png"}})
+        steps.insert(0, {"domain": "file", "command": "+open", "params": {"path": str(config.parent / "in.png")}})
     result = run("batch", "--steps", json.dumps(steps))["result"]
     calls = state["calls"]
     assert [c["op"] for c in calls] == ["hello", "doc.open" if opening else "doc.info", "filter.create_mask", "doc.export"]
@@ -171,14 +144,14 @@ def test_cli_forwards_export_overwrite_permission(integration_bridge):
     ]
 
 
-def test_separate_cli_processes_observe_edit_crop_and_undo(integration_bridge):
+def test_separate_cli_processes_observe_edit_crop_and_undo(integration_bridge, assert_private):
     state, run, config, cache = integration_bridge
     assert run("doctor")["ok"]
     view = run("canvas", "+view")["result"]
     image = Path(view["image_path"])
     assert image.parent == cache / "views"
     assert image.read_bytes() == PNG
-    assert image.stat().st_mode & 0o777 == 0o600
+    assert_private(image, 0o600)
     assert view == {"document_id": "doc-integration", "image_path": str(image), "width": 1, "height": 1,
                     "region": {"x": 0, "y": 0, "width": 19, "height": 11}, "scale": 1 / 19,
                     "scale_x": 1 / 19, "scale_y": 1 / 11, "has_grid": False,

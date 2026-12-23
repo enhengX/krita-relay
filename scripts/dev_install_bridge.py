@@ -1,4 +1,4 @@
-"""Link this checkout's bridge into a development Krita installation."""
+"""Install this checkout's Bridge using copies on Windows and links elsewhere."""
 from __future__ import annotations
 
 import argparse
@@ -42,7 +42,7 @@ def _validate_target(destination: Path, sources: list[tuple[str, Path]]) -> str 
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Link this checkout's bridge into Krita's pykrita directory.")
+    parser = argparse.ArgumentParser(description="Install this checkout's Bridge in Krita's pykrita directory.")
     parser.parse_args(argv)
     sources = [(name, (ROOT / "bridge" / name).resolve()) for name in NAMES]
     missing = [str(src) for _, src in sources if not src.exists()]

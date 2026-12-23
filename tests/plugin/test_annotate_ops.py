@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import struct
-from types import SimpleNamespace
 
 import pytest
 
 from krita_relay_bridge import protocol
 from krita_relay_bridge.dispatch import DEADLINE_OPS, OpError
-from krita_relay_bridge.ops import build_ops, undo
+from krita_relay_bridge.ops import build_ops
 
 from .fakes import SRGB, FakeDocument, FakeNode, FakeView, make_context, single_document
 
@@ -301,9 +300,7 @@ def test_annotate_placement_defaults_top_and_supports_bottom_above_below():
 def test_annotate_expiry_during_color_conversion_prevents_add(monkeypatch, position):
     ops, doc, app, ctx = _setup_doc(color=("RGBA", "U16", "sRGB-elle-V2-g10.icc"))
     background = doc.activeNode()
-    clock = SimpleNamespace(monotonic=lambda: 3.0 if app.created_documents else 1.0)
-    monkeypatch.setattr(protocol, "time", clock)
-    monkeypatch.setattr(undo, "time", clock)
+    monkeypatch.setattr(protocol, "monotonic", lambda: 3.0 if app.created_documents else 1.0)
     params = {"mode": "shape", "name": "Mark", "position": position,
               "spec": {"kind": "rect", "rect": {"x": 2, "y": 3, "width": 5, "height": 6}}}
     with pytest.raises(OpError, match="0 confirmed") as error:

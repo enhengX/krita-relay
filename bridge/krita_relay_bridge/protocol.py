@@ -10,6 +10,9 @@ import time
 from pathlib import Path
 
 PROTOCOL_VERSION = 1
+# Windows Python <3.13 used GetTickCount64 for monotonic(), while newer
+# versions use QPC. Both endpoints must use the same clock for wire deadlines.
+monotonic = time.perf_counter if sys.platform == "win32" else time.monotonic
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 WRITE_OPS = frozenset({
     "doc.crop", "doc.resize_canvas", "doc.scale", "doc.rotate", "doc.mirror",
@@ -72,7 +75,7 @@ def validate_deadline(value) -> float:
 
 
 def remaining(deadline_mono: float) -> float:
-    budget = deadline_mono - time.monotonic()
+    budget = deadline_mono - monotonic()
     if budget <= 0:
         raise OpError(TIMEOUT, "The request deadline expired; observe before repeating an edit")
     return budget

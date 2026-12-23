@@ -46,11 +46,13 @@ def _import_layer(info, params, bridge, deadline_mono):
 
     # IMREAD_UNCHANGED preserves alpha but suppresses EXIF orientation. JPEG has no alpha.
     try:
-        with open(params["path"], "rb") as src:
-            jpeg = src.read(3) == b"\xff\xd8\xff"
+        # Let Python open Unicode filenames, including paths outside the Windows code page.
+        data = Path(params["path"]).read_bytes()
+        jpeg = data.startswith(b"\xff\xd8\xff")
         flags = cv2.IMREAD_ANYCOLOR | cv2.IMREAD_ANYDEPTH if jpeg else cv2.IMREAD_UNCHANGED
-        image = cv2.imread(params["path"], flags)
-    except OSError:
+        image = cv2.imdecode(np.frombuffer(data, np.uint8), flags) if data else None
+        del data
+    except (OSError, cv2.error):
         image = None
     if image is None:
         raise protocol.OpError(protocol.INVALID_PARAMS, f"Could not read image file: {params['path']}")

@@ -5,7 +5,6 @@ import argparse
 from functools import cache
 import json
 import sys
-import time
 import uuid
 
 from pydantic import ValidationError
@@ -56,7 +55,7 @@ class Parser(argparse.ArgumentParser):
 
 
 def main(argv=None):
-    accepted = time.monotonic()
+    accepted = protocol.monotonic()
     request_id = uuid.uuid4().hex
     domain, command = "cli", "(parse-error)"
     try:
@@ -133,7 +132,7 @@ def main(argv=None):
 
 
 def build_parser():
-    parser = Parser(prog="krita-relay", description="Control Krita 5 on macOS through KritaRelay Bridge.")
+    parser = Parser(prog="krita-relay", description="Control Krita 5 on macOS and Windows through KritaRelay Bridge.")
     parser.add_argument("--version", "-V", action="store_true", dest="_version", help="Print CLI release")
     _add_global_help(parser, mounted())
     roots = parser.add_subparsers(dest="_root")

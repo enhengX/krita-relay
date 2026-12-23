@@ -9,7 +9,6 @@ import shutil
 import stat
 import sys
 import tarfile
-import time
 import uuid
 
 from krita_relay.contract.wire import protocol
@@ -54,8 +53,12 @@ def setup(*, deadline_mono: float, **skill_options) -> dict:
 
 def _expand_path(raw: str | os.PathLike[str]) -> Path:
     try:
-        return Path(raw).expanduser()
-    except RuntimeError as exc:
+        path = Path(raw)
+        if sys.platform == "win32" and path.parts and path.parts[0].startswith("~") and path.parts[0] != "~":
+            # Windows synthesizes a sibling profile path even for nonexistent users.
+            raise ValueError("Use ~ for the current user or specify an explicit path")
+        return path.expanduser()
+    except (RuntimeError, ValueError) as exc:
         raise protocol.OpError(protocol.INVALID_PARAMS, f"Invalid path {str(raw)!r}: {exc}") from None
 
 
@@ -437,7 +440,7 @@ def _clean_backups(staged, backups, archive, *, label: str = "Bridge", keep_arch
     if not backups:
         return []
     backup_list = ", ".join(str(b) for b in backups)
-    if deadline_mono is not None and deadline_mono <= time.monotonic():
+    if deadline_mono is not None and deadline_mono <= protocol.monotonic():
         return [f"{label} installed. Kept original backups because the timeout expired before cleanup: {backup_list}"]
     # Recursive deletion can fail after some files have already gone.
     try:

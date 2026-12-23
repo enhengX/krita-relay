@@ -1,9 +1,8 @@
-import time
-
 import pytest
 
 from krita_relay.contract.registry.catalog import lookup
 from krita_relay import kernel
+from krita_relay.contract.wire import protocol
 
 
 class GeometryPeer:
@@ -19,7 +18,7 @@ class GeometryPeer:
 
 def run(peer, command, params):
     values = lookup("geometry", command).model.model_validate(params).model_dump()
-    return kernel.execute("geometry", command, values, request_id="test", deadline_mono=time.monotonic() + 5,
+    return kernel.execute("geometry", command, values, request_id="test", deadline_mono=protocol.monotonic() + 5,
                           config={}, options={}, client=peer)
 
 

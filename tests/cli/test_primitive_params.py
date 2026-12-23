@@ -28,14 +28,14 @@ def test_layer_fill_defaults_use_selection_false_and_round_trips():
 
 @pytest.mark.parametrize("options", [
     {"path": "relative.png"},
-    {"path": "/tmp/icon.png", "x": 0.5},
-    {"path": "/tmp/icon.png", "scale": 0},
-    {"path": "/tmp/icon.png", "name": "   "},
-    {"path": "/tmp/icon.png", "above": "Text", "below": "Background"},
+    {"x": 0.5},
+    {"scale": 0},
+    {"name": "   "},
+    {"above": "Text", "below": "Background"},
 ])
-def test_layer_import_rejects_invalid_path_or_placement(options):
+def test_layer_import_rejects_invalid_path_or_placement(options, tmp_path):
     with pytest.raises(ValidationError):
-        lookup("layer", "+import").model.model_validate(options)
+        lookup("layer", "+import").model.model_validate({"path": str(tmp_path / "icon.png"), **options})
 
 
 @pytest.mark.parametrize("command", ["+open", "+export"])
@@ -45,20 +45,20 @@ def test_file_commands_reject_relative_paths(command):
         model.model_validate({"path": "relative/image.png"})
 
 
-def test_file_export_overwrite_defaults_false():
+def test_file_export_overwrite_defaults_false(tmp_path):
     model = lookup("file", "+export").model
-    dumped = model.model_validate({"path": "/tmp/out.png"}).model_dump()
+    dumped = model.model_validate({"path": str(tmp_path / "out.png")}).model_dump()
     assert dumped["overwrite"] is False
     assert model.model_validate(dumped).model_dump() == dumped
 
 
 @pytest.mark.parametrize("suffix", [".png", ".jpg", ".jpeg", ".JPG", ".PNG"])
-def test_export_accepts_png_and_jpeg(suffix):
-    path = "/tmp/output" + suffix
+def test_export_accepts_png_and_jpeg(suffix, tmp_path):
+    path = str(tmp_path / ("output" + suffix))
     assert lookup("file", "+export").model(path=path).path == path
 
 
-@pytest.mark.parametrize("path", ["/tmp/out", "/tmp/out.png.txt", "/tmp/out.gif"])
-def test_export_requires_a_supported_extension(path):
+@pytest.mark.parametrize("path", ["out", "out.png.txt", "out.gif"])
+def test_export_requires_a_supported_extension(path, tmp_path):
     with pytest.raises(ValidationError):
-        lookup("file", "+export").model(path=path)
+        lookup("file", "+export").model(path=str(tmp_path / path))

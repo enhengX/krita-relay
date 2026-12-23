@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-import time
 
 import pytest
 
@@ -177,7 +176,7 @@ def test_view_regions_kernel_resolves_norm1000_in_single_render_call():
         ],
     }).model_dump()
     result = kernel.execute("canvas", "+view", validated, request_id="r1",
-                            deadline_mono=time.monotonic() + 5, config=app.load_config(),
+                            deadline_mono=protocol.monotonic() + 5, config=app.load_config(),
                             options={"doc": "doc-9", "layer": None}, client=SheetPeer())
     assert [op for op, _ in calls] == ["doc.info", "doc.render"]
     assert calls[1][1]["regions"] == [
@@ -205,7 +204,7 @@ def test_view_regions_rejects_stale_bridge_missing_panels_before_cache_write():
     }).model_dump()
     with pytest.raises(protocol.OpError) as caught:
         kernel.execute("canvas", "+view", validated, request_id="r2",
-                       deadline_mono=time.monotonic() + 5, config=app.load_config(),
+                       deadline_mono=protocol.monotonic() + 5, config=app.load_config(),
                        options={"doc": "doc-9", "layer": None}, client=StalePeer())
     assert caught.value.code == protocol.PROTOCOL_MISMATCH
     assert not list((protocol.cache_dir() / "views").iterdir())

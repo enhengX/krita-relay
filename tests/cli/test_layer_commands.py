@@ -1,5 +1,4 @@
 import struct
-import time
 from pathlib import Path
 
 import cv2
@@ -46,7 +45,7 @@ class Bridge:
 def run(command, params, bridge, *, layer_opt=None):
     validated = lookup("layer", command).model.model_validate(params).model_dump()
     return layer.execute(command, validated, bridge=bridge, target={"document_id": None},
-                         layer=layer_opt, deadline_mono=time.monotonic() + 30)
+                         layer=layer_opt, deadline_mono=protocol.monotonic() + 30)
 
 
 def test_fill_forwards_default_use_selection_false_and_position_bottom():
@@ -59,16 +58,18 @@ def test_fill_forwards_default_use_selection_false_and_position_bottom():
 
 
 def test_import_encodes_native_pixels_scales_and_cleans_exchange(tmp_path):
-    img_path = tmp_path / "sample.png"
+    img_path = tmp_path / "图层 café 🖌.png"
     bgr = np.zeros((4, 6, 3), dtype=np.uint8)
     bgr[:, :] = (10, 20, 30)
-    assert cv2.imwrite(str(img_path), bgr)
+    ok, data = cv2.imencode(".png", bgr)
+    assert ok
+    img_path.write_bytes(data.tobytes())
 
     bridge = Bridge()
     run("+import", {"path": str(img_path), "x": 500, "y": 500, "scale": 0.5,
                     "coord_space": "norm1000", "position": "bottom"}, bridge)
     op, wire = bridge.calls[-1]
-    assert op == "node.create" and wire["type"] == "paintlayer" and wire["name"] == "sample"
+    assert op == "node.create" and wire["type"] == "paintlayer" and wire["name"] == img_path.stem
     assert wire["position"] == "bottom"
     assert wire["pixels"]["x"] == 100 and wire["pixels"]["y"] == 50
     assert wire["pixels"]["width"] == 3 and wire["pixels"]["height"] == 2

@@ -1,8 +1,9 @@
-"""Synchronous stdlib bridge client. Each business request owns its connection."""
+"""Synchronous Bridge client. Each business request owns its connection."""
 from __future__ import annotations
 
 import json
 import socket
+import sys
 from krita_relay.contract.wire import protocol
 
 UNKNOWN_HINT = ("The result is unknown; the edit may already have taken effect. "
@@ -56,9 +57,13 @@ class OpsClient:
         protocol.remaining(self.deadline_mono)
         try:
             address = json.loads(self.discovery.read_text("utf-8"))["address"]
-            self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            self.socket.settimeout(protocol.remaining(self.deadline_mono))
-            self.socket.connect(address)
+            if sys.platform == "win32":
+                from .windows import NamedPipe
+                self.socket = NamedPipe(address)
+            else:
+                self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.socket.settimeout(protocol.remaining(self.deadline_mono))
+                self.socket.connect(address)
             self.plugin_info = self._roundtrip(
                 "hello", {"protocol_version": protocol.PROTOCOL_VERSION})
             if self.plugin_info.get("protocol_version") != protocol.PROTOCOL_VERSION:

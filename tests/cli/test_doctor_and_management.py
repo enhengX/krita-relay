@@ -18,20 +18,29 @@ def invoke(capsys, argv):
     return code, json.loads(captured.out)
 
 
-def doctor_peer(config, *, protocol_version=1, plugin_version="0.1.0"):
+def doctor_peer(config, *, protocol_version=1, plugin_version=__version__):
     def handler(request, _):
         return {"protocol_version": protocol_version, "plugin_version": plugin_version}
     return socket_bridge(protocol.config_dir(), handler)
 
 
-def private_peer(discovery):
-    discovery.chmod(0o600)
-    Path(json.loads(discovery.read_text())["address"]).chmod(0o600)
+def make_public(path):
+    if os.name != "nt":
+        path.chmod(0o755)
+        return
+    import win32security as security
+    import ntsecuritycon
+
+    info = security.GetFileSecurity(str(path), security.DACL_SECURITY_INFORMATION)
+    acl = info.GetSecurityDescriptorDacl()
+    everyone = security.CreateWellKnownSid(security.WinWorldSid, None)
+    acl.AddAccessAllowedAce(security.ACL_REVISION, ntsecuritycon.FILE_GENERIC_READ, everyone)
+    info.SetSecurityDescriptorDacl(True, acl, False)
+    security.SetFileSecurity(str(path), security.DACL_SECURITY_INFORMATION, info)
 
 
 def test_doctor_success_complete_envelope_and_original_budget(runtime_env, capsys):
     with doctor_peer(runtime_env) as (discovery, calls):
-        private_peer(discovery)
         code, result = invoke(capsys, ["doctor"])
     assert code == 0
     assert result == {"ok": True, "domain": "cli", "command": "doctor", "request_id": result["request_id"], "result": {
@@ -45,16 +54,16 @@ def test_doctor_success_complete_envelope_and_original_budget(runtime_env, capsy
 @pytest.mark.parametrize("failure", ["permissions", "protocol", "connection"])
 def test_doctor_three_hard_gates_nonzero(runtime_env, capsys, failure):
     if failure == "permissions":
-        protocol.config_dir().chmod(0o755)
+        make_public(protocol.config_dir())
         code, envelope = invoke(capsys, ["doctor"])
-        assert protocol.config_dir().stat().st_mode & 0o777 == 0o755
+        if os.name != "nt":
+            assert protocol.config_dir().stat().st_mode & 0o777 == 0o755
         assert "permissions" in envelope["error"]["message"]
     elif failure == "connection":
         code, envelope = invoke(capsys, ["doctor"])
         assert envelope["error"]["code"] == "KRITA_NOT_CONNECTED"
     else:
         with doctor_peer(runtime_env, protocol_version=999) as (discovery, calls):
-            private_peer(discovery)
             code, envelope = invoke(capsys, ["doctor"])
             assert [call["op"] for call in calls] == ["hello"]
         assert envelope["error"]["code"] == "PROTOCOL_MISMATCH"
@@ -64,7 +73,6 @@ def test_doctor_three_hard_gates_nonzero(runtime_env, capsys, failure):
 
 def test_doctor_marketing_release_mismatch_is_soft_warning(runtime_env, capsys):
     with doctor_peer(runtime_env, plugin_version="0.0.1") as (discovery, _):
-        private_peer(discovery)
         code, envelope = invoke(capsys, ["doctor"])
     assert code == 0
     assert envelope["result"]["warnings"] == [f"Plugin release 0.0.1 differs from CLI release {__version__}; protocol remains compatible"]
@@ -109,7 +117,7 @@ def test_setup_rejects_invalid_options_before_installing(runtime_env, capsys, tm
 
 
 def test_setup_checks_permissions_before_installing(runtime_env, capsys, tmp_path):
-    protocol.config_dir().chmod(0o755)
+    make_public(protocol.config_dir())
     code, envelope = invoke(capsys, ["setup"])
     assert code == 1 and "permissions" in envelope["error"]["message"]
     assert not (tmp_path / "pykrita").exists()
@@ -139,7 +147,7 @@ def bridge_contents(root):
 def bridge_install(tmp_path, monkeypatch):
     pkg = tmp_path / "pkg"
     src = pkg / "bridge_resources"
-    write_bridge(src, "0.1.0")
+    write_bridge(src, __version__)
     dest = tmp_path / "pykrita"
     monkeypatch.setattr(installer, "pykrita_dir", lambda: dest)
     monkeypatch.setattr(installer.resources, "files", lambda _: pkg)
@@ -300,7 +308,6 @@ def test_doctor_disconnected_reports_bridge_install_state(runtime_env, capsys, d
 def test_doctor_protocol_mismatch_with_matching_disk_bridge_suggests_restart(runtime_env, capsys):
     write_bridge(installer.pykrita_dir(), __version__)
     with doctor_peer(runtime_env, protocol_version=999) as (discovery, calls):
-        private_peer(discovery)
         code, envelope = invoke(capsys, ["doctor"])
         assert [call["op"] for call in calls] == ["hello"]
     assert code != 0 and envelope["ok"] is False
@@ -352,7 +359,7 @@ def test_skill_install_project_global_and_dest_upgrade(tmp_path, monkeypatch, ca
     _write_skill_tree(managed_dir, skill_md="---\nname: krita-relay\n---\nold\n")
     code, upgraded = invoke(capsys, ["skill", "install", "--dest", str(custom)])
     assert code == 0 and upgraded["ok"] is True
-    assert (managed_dir / "SKILL.md").read_text() == (default_dir / "SKILL.md").read_text()
+    assert (managed_dir / "SKILL.md").read_bytes() == (default_dir / "SKILL.md").read_bytes()
 
     # Customized install requires --force.
     (managed_dir / "notes.md").write_text("custom note")
@@ -424,7 +431,7 @@ def test_install_skill_missing_resources_and_rollback(tmp_path, monkeypatch):
     assert not list(dest.glob(".*.bak-*"))
 
 
-def test_install_skill_refuses_unrelated_targets_and_case_aliases(tmp_path, monkeypatch):
+def test_install_skill_refuses_unrelated_targets(tmp_path, monkeypatch):
     # Same-named unrelated project directory (refused even with --force).
     parent = tmp_path / "projects"
     unrelated = parent / "krita-relay"
@@ -446,11 +453,17 @@ def test_install_skill_refuses_unrelated_targets_and_case_aliases(tmp_path, monk
     assert err.value.code == protocol.INVALID_PARAMS
     assert same_file.read_text() == "keep file"
 
+
+def test_install_skill_handles_symlinks(tmp_path, monkeypatch, make_symlink):
+    parent = tmp_path / "projects"
+    unrelated = parent / "krita-relay"
+    (unrelated / ".git").mkdir(parents=True)
+    (unrelated / "README.md").write_text("important project")
     # Symlinked parent pointing to another directory containing a same-named project.
     link_root = tmp_path / "proj"
     link_agents = link_root / ".agents"
     link_agents.mkdir(parents=True)
-    (link_agents / "skills").symlink_to(parent, target_is_directory=True)
+    make_symlink(link_agents / "skills", parent, target_is_directory=True)
     monkeypatch.chdir(link_root)
     with pytest.raises(protocol.OpError) as err:
         installer.install_skill(target="agents", scope="project", force=True)
@@ -463,7 +476,7 @@ def test_install_skill_refuses_unrelated_targets_and_case_aliases(tmp_path, monk
     sym_parent = tmp_path / "sym-skills"
     sym_parent.mkdir()
     sym_entry = sym_parent / "krita-relay"
-    sym_entry.symlink_to(real_target, target_is_directory=True)
+    make_symlink(sym_entry, real_target, target_is_directory=True)
     with pytest.raises(protocol.OpError) as err:
         installer.install_skill(dest=str(sym_parent), force=False)
     assert err.value.code == protocol.INVALID_PARAMS
@@ -471,7 +484,8 @@ def test_install_skill_refuses_unrelated_targets_and_case_aliases(tmp_path, monk
     assert not sym_entry.is_symlink()
     assert "linked" in (real_target / "SKILL.md").read_text()
 
-    # Source/dest overlap including case-insensitive alias on macOS.
+
+def test_install_skill_refuses_source_overlap_and_case_aliases(tmp_path, monkeypatch):
     checkout = tmp_path / "checkout" / "krita-relay"
     source = checkout / "skills" / "krita-relay"
     _write_skill_tree(source)
@@ -494,7 +508,7 @@ def test_install_skill_refuses_unrelated_targets_and_case_aliases(tmp_path, monk
     assert (source / "SKILL.md").is_file()
 
 
-def test_install_skill_manifest_ignores_extras_and_rejects_symlinks(tmp_path, monkeypatch):
+def test_install_skill_manifest_ignores_extras(tmp_path, monkeypatch):
     source = tmp_path / "src-skill"
     _write_skill_tree(source)
     (source / ".DS_Store").write_bytes(b"junk")
@@ -506,10 +520,15 @@ def test_install_skill_manifest_ignores_extras_and_rejects_symlinks(tmp_path, mo
     assert not (dest / "krita-relay" / ".DS_Store").exists()
     assert not (dest / "krita-relay" / "private-draft.md").exists()
 
+
+def test_install_skill_manifest_rejects_symlinks(tmp_path, monkeypatch, make_symlink):
+    source = tmp_path / "src-skill"
+    _write_skill_tree(source)
+    monkeypatch.setattr(installer, "_skill_source", lambda: source)
     outside = tmp_path / "outside.md"
     outside.write_text("secret")
     (source / "SKILL.md").unlink()
-    (source / "SKILL.md").symlink_to(outside)
+    make_symlink(source / "SKILL.md", outside)
     with pytest.raises(protocol.OpError) as err:
         installer.install_skill(dest=str(tmp_path / "dest2"))
     assert err.value.code == protocol.OPERATION_FAILED
@@ -601,7 +620,7 @@ def test_install_respects_pre_swap_timeout(bridge_install, tmp_path):
     assert not list(skill_dest.glob(".*.stage-*"))
 
 
-def test_doctor_disconnected_partial_symlink(runtime_env, capsys):
+def test_doctor_disconnected_partial(runtime_env, capsys):
     pykrita = installer.pykrita_dir()
     pykrita.mkdir(parents=True, exist_ok=True)
     # Empty package directory + empty .desktop is incomplete, not installed.
@@ -613,12 +632,14 @@ def test_doctor_disconnected_partial_symlink(runtime_env, capsys):
     assert empty_partial["error"]["details"]["bridge_install"]["partial"] is True
     assert "incomplete" in empty_partial["error"]["message"]
 
+
+def test_doctor_disconnected_symlink(runtime_env, capsys, make_symlink):
+    pykrita = installer.pykrita_dir()
+    pykrita.mkdir(parents=True)
     # Valid package symlink without .desktop is partial, not broken symlink.
     real_pkg = pykrita.parent / "real_pkg"
     real_pkg.mkdir()
-    (pykrita / installer.NAMES[0]).rmdir()
-    (pykrita / installer.NAMES[1]).unlink()
-    (pykrita / installer.NAMES[0]).symlink_to(real_pkg, target_is_directory=True)
+    make_symlink(pykrita / installer.NAMES[0], real_pkg, target_is_directory=True)
     code, partial_link = invoke(capsys, ["doctor"])
     assert code != 0
     assert partial_link["error"]["details"]["bridge_install"]["broken_symlink"] is False
@@ -633,14 +654,14 @@ def test_doctor_disconnected_partial_symlink(runtime_env, capsys):
 
     # Broken symlink reports broken_symlink.
     (pykrita / installer.NAMES[0]).unlink()
-    (pykrita / installer.NAMES[0]).symlink_to(pykrita / "missing-target")
+    make_symlink(pykrita / installer.NAMES[0], pykrita / "missing-target")
     code, broken = invoke(capsys, ["doctor"])
     assert code != 0
     assert broken["error"]["details"]["bridge_install"]["broken_symlink"] is True
     assert "broken" in broken["error"]["message"]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root can traverse inaccessible directories")
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="requires POSIX mode checks as a non-root user")
 @pytest.mark.parametrize("subdir", [".", installer.NAMES[0]])
 def test_doctor_unreadable_bridge_directory_reports_unknown_installation(runtime_env, capsys, subdir):
     pykrita = installer.pykrita_dir()
@@ -661,7 +682,6 @@ def test_doctor_protocol_mismatch_without_matching_bridge_suggests_install(runti
     if disk_version is not None:
         write_bridge(installer.pykrita_dir(), disk_version, protocol_version=proto)
     with doctor_peer(runtime_env, protocol_version=999) as (discovery, _):
-        private_peer(discovery)
         code, envelope = invoke(capsys, ["doctor"])
     assert code != 0 and envelope["error"]["code"] == "PROTOCOL_MISMATCH"
     assert "krita-relay bridge install" in envelope["error"]["message"]
@@ -683,14 +703,15 @@ def test_dev_install_bridge_refuses_self_source_and_is_idempotent(tmp_path, monk
     assert (bridge_dir / "krita_relay_bridge.desktop").is_file()
     assert not (bridge_dir / "krita_relay_bridge").is_symlink()
 
-    # Valid destination links cleanly and second run is idempotent.
+    # Windows copies both resources without requiring symlink privileges.
     dest = tmp_path / "pykrita"
     monkeypatch.setenv("KRITA_RELAY_PYKRITA_DIR", str(dest))
-    assert dev_install_bridge.main([]) == 0
-    assert (dest / "krita_relay_bridge").is_symlink()
-    assert (dest / "krita_relay_bridge.desktop").is_symlink()
-    assert dev_install_bridge.main([]) == 0
-    assert os.path.samefile(dest / "krita_relay_bridge", bridge_dir / "krita_relay_bridge")
+    for _ in range(2):
+        assert dev_install_bridge.main([]) == 0
+        for name in installer.NAMES:
+            assert (dest / name).is_symlink() == (os.name != "nt")
+            assert os.path.samefile(dest / name, bridge_dir / name) == (os.name != "nt")
+        assert bridge_contents(dest) == bridge_contents(bridge_dir)
     capsys.readouterr()
 
 

@@ -5,7 +5,7 @@ import pytest
 
 from krita_relay_bridge import protocol
 from krita_relay_bridge.dispatch import OpError
-from krita_relay_bridge.ops import build_ops, undo
+from krita_relay_bridge.ops import build_ops
 
 from .fakes import FakeDocument, FakeInfoObject, FakeNode, FakeRect, FakeView, Selection, make_context, single_document
 
@@ -96,9 +96,7 @@ def test_fill_deadline_preserves_required_initialization(fill_ops, monkeypatch, 
     doc.stack.done.clear()
     doc.calls.clear()
     marker = doc.fill_calls if expire_after == "prepare" else doc.calls
-    clock = types.SimpleNamespace(monotonic=lambda: 3.0 if marker else 1.0)
-    monkeypatch.setattr(protocol, "time", clock)
-    monkeypatch.setattr(undo, "time", clock)
+    monkeypatch.setattr(protocol, "monotonic", lambda: 3.0 if marker else 1.0)
     params = {"name": "Color", "color": "#112233", "position": position, "use_selection": True}
     with pytest.raises(OpError) as error:
         ops["fill.create"](params, deadline_mono=2.0)

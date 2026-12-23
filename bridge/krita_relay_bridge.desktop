@@ -7,5 +7,5 @@ Name=KritaRelay Bridge
 Comment=Lets external shell agents edit images in Krita through krita-relay
 X-KDE-PluginInfo-Author=KritaRelay contributors
 X-KDE-PluginInfo-Name=krita_relay_bridge
-X-KDE-PluginInfo-Version=0.1.0
+X-KDE-PluginInfo-Version=0.2.0
 X-KDE-PluginInfo-License=MIT

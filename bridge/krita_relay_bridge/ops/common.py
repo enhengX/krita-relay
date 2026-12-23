@@ -22,7 +22,7 @@ def parse_color(value, field: str) -> QColor:
 
 
 def require_abs_path(path, label: str = "path", *, suffix: str | None = None) -> str:
-    if not isinstance(path, str) or "\x00" in path or not os.path.isabs(path):
+    if not isinstance(path, str) or "\x00" in path or not Path(path).is_absolute():
         raise OpError(protocol.INVALID_PARAMS, f"{label} must be an absolute file path")
     if suffix is not None and not path.endswith(suffix):
         raise OpError(protocol.INVALID_PARAMS, f"{label} must be a path ending in {suffix}")

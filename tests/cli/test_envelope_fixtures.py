@@ -48,8 +48,8 @@ def peer(request, conn):
 
 
 @pytest.mark.parametrize("fixture", sorted(FIXTURES.rglob("*.json")), ids=lambda path: path.stem)
-def test_actual_entrypoint_complete_envelope_fixtures(fixture, tmp_path, monkeypatch, capsys):
-    case = json.loads(fixture.read_text())
+def test_actual_entrypoint_complete_envelope_fixtures(fixture, tmp_path, monkeypatch, capsys, assert_private):
+    case = json.loads(fixture.read_text("utf-8"))
     monkeypatch.setenv("KRITA_RELAY_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("KRITA_RELAY_CACHE_DIR", str(tmp_path / "cache"))
     with socket_bridge(tmp_path, peer) as (discovery, calls):
@@ -59,7 +59,7 @@ def test_actual_entrypoint_complete_envelope_fixtures(fixture, tmp_path, monkeyp
         if output.get("ok") and isinstance(output.get("result"), dict) and "image_path" in output["result"]:
             path = Path(output["result"]["image_path"])
             assert path.is_file()
-            assert path.stat().st_mode & 0o777 == 0o600
+            assert_private(path, 0o600)
             assert path.parent == tmp_path / "cache" / "views"
             output["result"]["image_path"] = "<image_path>"
         if output.get("ok") and output.get("domain") == "canvas" and isinstance(output.get("result"), str):

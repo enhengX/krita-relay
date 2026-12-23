@@ -195,7 +195,7 @@ def check_deadline(deadline_mono, doc_id, confirmed):
 
 
 def move_deadline(deadline_mono):
-    return deadline_mono if deadline_mono is not None else time.monotonic() + 30
+    return deadline_mono if deadline_mono is not None else protocol.monotonic() + 30
 
 
 def move_baseline(ctx, doc_id, doc, deadline, remaining, confirmed=0, *, preceding_writes=0, capacity_floor=0):
@@ -211,7 +211,7 @@ def move_baseline(ctx, doc_id, doc, deadline, remaining, confirmed=0, *, precedi
         raise OpError(protocol.OPERATION_FAILED,
                       f"document {doc_id}: native undo capacity cannot guarantee {required} new step(s) "
                       f"at cursor {cursor} without evicting history; {confirmed} confirmed step(s)")
-    if deadline - time.monotonic() < remaining * MOVE_SETTLE_SECONDS:
+    if deadline - protocol.monotonic() < remaining * MOVE_SETTLE_SECONDS:
         raise OpError(protocol.TIMEOUT,
                       f"document {doc_id}: insufficient time before native layer movement; "
                       f"{confirmed} confirmed step(s); observe the fixed target before retrying")
@@ -234,19 +234,19 @@ def confirm_move(ctx, doc_id, doc, action, deadline, position_matches, capacity_
     try:
         action.trigger()
         doc.waitForDone()
-        while time.monotonic() < deadline:
+        while protocol.monotonic() < deadline:
             ctx.process_events()
-            if time.monotonic() >= deadline:
+            if protocol.monotonic() >= deadline:
                 break
             state = native_history(app, doc)
-            if time.monotonic() >= deadline:
+            if protocol.monotonic() >= deadline:
                 break
             if state is not None and state[0] != baseline:
                 cursor, native_command, _ = state
                 matches = (cursor == baseline + 1 and native_command == command and position_matches())
                 current_command = top_command(app)
                 fingerprint = safe_fingerprint(doc) if matches and current_command == command else None
-                if time.monotonic() >= deadline:
+                if protocol.monotonic() >= deadline:
                     break
                 if not matches:
                     raise unknown(protocol.OPERATION_FAILED, "unexpected undo entry or layer position")
@@ -254,7 +254,7 @@ def confirm_move(ctx, doc_id, doc, action, deadline, position_matches, capacity_
                     ctx.documents.history.record_write(doc_id, command, fingerprint)
                     ctx.documents.history.for_document(doc_id).sync_cursor(state, written=True)
                     return command
-            time.sleep(max(0, min(0.005, deadline - time.monotonic())))
+            time.sleep(max(0, min(0.005, deadline - protocol.monotonic())))
     except OpError:
         raise
     except Exception as error:

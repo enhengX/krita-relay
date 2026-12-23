@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Callable
@@ -59,7 +58,7 @@ class QueueItem:
 class RequestQueue:
     def __init__(self, dispatcher: Dispatcher, limit: int = 8, *,
                  before_next: Callable[[], None] = lambda: None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = protocol.monotonic):
         self._dispatcher = dispatcher
         self._limit = limit
         self.before_next = before_next

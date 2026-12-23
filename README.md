@@ -8,21 +8,26 @@ KritaRelay lets visual agents like Codex and Claude Code edit images directly in
 
 ## Agent setup
 
-[KritaRelay on PyPI](https://pypi.org/project/krita-relay/) includes the CLI, plugin and skill for **Krita 5 (Qt5 / PyQt5) on macOS**. Use a local agent that can view images, read and write files and run shell commands. Open **your image project folder** in the agent and send this message.
+KritaRelay supports **Krita 5 (Qt5 / PyQt5) on macOS and Windows x64**, including the portable Windows build. The [PyPI package](https://pypi.org/project/krita-relay/) includes the CLI, plugin and skill. Windows requires KritaRelay 0.2.0 or later.
+
+Use a local agent that can view images, read and write files and run shell commands. Open **your image project folder** in the agent and send this message.
 
 ```text
 Install KritaRelay. If uv is missing, follow its official installation guide first.
-Run this command to install the CLI from PyPI.
-uv tool install krita-relay
+Install the CLI from PyPI.
+- On Windows x64, run uv tool install "krita-relay>=0.2.0"
+- On macOS, run uv tool install krita-relay
 From the root of this image project, choose one command to install the Krita plugin and skill.
 - For Codex, run krita-relay setup
 - For Claude Code, run krita-relay setup --target claude
-- For a custom skills directory, run krita-relay setup --dest "/absolute/path/to/skills"
+- For a custom skills directory, run krita-relay setup --dest "<absolute path to skills>"
 Read SKILL.md in result.skill.path and show me how to enable the plugin.
 Wait for me to restart Krita, then run krita-relay doctor and confirm result.bridge_connected is true.
 ```
 
-**Enable the plugin** in Krita under **Preferences → Python Plugin Manager → KritaRelay Bridge**. Restart Krita and tell your agent you've restarted it. If Krita was open during installation, restart it first so it can discover the plugin. See [Krita's plugin guide](https://docs.krita.org/en/user_manual/python_scripting/install_custom_python_plugin.html).
+**Enable the plugin** in Krita. If Krita was open during installation, restart it first so it can discover the plugin. Open **Settings → Configure Krita** on Windows or **Preferences** on macOS. Under **Python Plugin Manager**, enable **KritaRelay Bridge**, restart Krita and tell your agent you've restarted it. See [Krita's plugin guide](https://docs.krita.org/en/user_manual/python_scripting/install_custom_python_plugin.html).
+
+On Windows, the default plugin directory is `%APPDATA%\krita\pykrita`. For a custom resource folder, set `$env:KRITA_RELAY_PYKRITA_DIR` to its `pykrita` directory before running `setup`. Use absolute file paths such as `krita-relay file +open --path "C:\Image Project\sample.png"`.
 
 ## Import and use the skill
 
@@ -40,11 +45,12 @@ Wait for me to restart Krita, then run krita-relay doctor and confirm result.bri
 <details>
 <summary>Missing command, connection issues, upgrades and removal</summary>
 
-- You can install [uv](https://docs.astral.sh/uv/getting-started/installation/) with Homebrew. If `krita-relay` isn't on your PATH, use `"$(uv tool dir --bin)/krita-relay" setup` for this session. Run `uv tool update-shell` and reopen the terminal and agent.
+- Follow the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) for your platform. If `krita-relay` isn't on your PATH, run `uv tool update-shell` and reopen the terminal and agent.
+- If the required version is unavailable on PyPI, run `uv tool install .` from the root of this checkout, then switch back to your image project for `setup`. For Windows development and testing, see [Contributing](CONTRIBUTING.md#windows-with-conda).
 - If the connection fails, check `error.details.next_step` in the output of `krita-relay doctor`. To add just the plugin to an existing CLI installation, run `krita-relay bridge install`.
 - To switch from a GitHub installation to PyPI, run `uv tool install --reinstall krita-relay`. For future updates, run `uv tool upgrade krita-relay`.
 - After either change, rerun `setup` with the original options and restart Krita. Update other projects with `skill install`. Changed skill files are backed up by default. Check `result.skill.warnings` or `result.warnings` for the backup path.
-- To uninstall, disable the plugin, quit Krita and run `uv tool uninstall krita-relay`. Remove only `krita_relay_bridge/` and `krita_relay_bridge.desktop` from `~/Library/Application Support/krita/pykrita/`. Save any custom edits before removing the installed skill folder.
+- To uninstall, disable the plugin and quit Krita. Run `uv tool uninstall krita-relay` for a uv installation or `python -m pip uninstall krita-relay` in the Conda environment. Remove only `krita_relay_bridge/` and `krita_relay_bridge.desktop` from `~/Library/Application Support/krita/pykrita/` on macOS or `%APPDATA%\krita\pykrita` on Windows. Save any custom edits before removing the installed skill folder.
 
 </details>
 

@@ -1,6 +1,7 @@
 """QLocalServer JSON Lines transport, owned by Krita's main Qt thread."""
 from __future__ import annotations
 
+from functools import partial
 import json
 import logging
 import os
@@ -10,7 +11,8 @@ from pathlib import Path
 
 from . import protocol
 from .dispatch import Connection, RequestQueue
-from .qt_compat import CONNECTED_STATE, USER_ACCESS_OPTION, QCoreApplication, QLocalServer, QLocalSocket, QTimer, Qt
+from .qt_compat import (CONNECTED_STATE, USER_ACCESS_OPTION, QCoreApplication, QLocalServer,
+                        QLocalSocket, QObject, QTimer, Qt, pyqtSlot)
 from .version import PLUGIN_VERSION
 
 log = logging.getLogger("krita_relay_bridge")
@@ -25,14 +27,15 @@ def default_address() -> str:
     return address
 
 
-class BridgeTransport:
+class BridgeTransport(QObject):
     def __init__(self, queue: RequestQueue, address: str | None = None,
                  discovery: Path | None = None):
+        super().__init__()
         self._queue = queue
         self._queue.before_next = QCoreApplication.processEvents
         self.address = address or default_address()
         self._discovery = discovery or protocol.discovery_path()
-        self._server = QLocalServer()
+        self._server = QLocalServer(self)
         self._server.setSocketOptions(USER_ACCESS_OPTION)
         self._server.newConnection.connect(self._on_new_connection)
         self._clients: dict = {}
@@ -68,7 +71,8 @@ class BridgeTransport:
     def _other_instance_serving(self) -> bool:
         addresses = []
         info = self._read_discovery()
-        if info and info.get("address"):
+        # On Windows probe only our own local pipe. Qt also accepts remote UNC names.
+        if sys.platform != "win32" and info and info.get("address"):
             addresses.append(str(info["address"]))
         if self.address and self.address not in addresses:
             addresses.append(self.address)
@@ -123,10 +127,22 @@ class BridgeTransport:
                 is_alive=lambda s=sock: s in self._clients and s.state() == CONNECTED_STATE)
             # Handlers pump Qt and may delete a disconnected socket. Let its native
             # readyRead/channelReadyRead emission finish before running business.
-            sock.readyRead.connect(lambda s=sock: self._on_ready_read(s), Qt.QueuedConnection)
-            sock.disconnected.connect(lambda s=sock: self._on_disconnected(s))
+            # Bind Qt slots to the transport so a closing Windows pipe cannot
+            # call a Python closure while its captured socket is being collected.
+            sock.readyRead.connect(self._socket_ready, Qt.QueuedConnection)
+            sock.disconnected.connect(self._socket_disconnected)
             if sock.bytesAvailable():
-                QTimer.singleShot(0, lambda s=sock: self._on_ready_read(s))
+                QTimer.singleShot(0, partial(self._on_ready_read, sock))
+
+    @pyqtSlot()
+    def _socket_ready(self) -> None:
+        self._on_ready_read(self.sender())
+
+    @pyqtSlot()
+    def _socket_disconnected(self) -> None:
+        sock = self.sender()
+        if sock is not None:
+            self._on_disconnected(sock)
 
     def _reject_oversized(self, sock, buf: bytearray) -> None:
         self._reply(sock, protocol.encode(protocol.failure(

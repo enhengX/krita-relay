@@ -3,6 +3,7 @@ import sys
 import logging
 from pathlib import Path
 import tempfile
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +14,7 @@ from tests.plugin.transport_helpers import connect, handshake, message, pump, re
 
 @pytest.fixture
 def private_config(monkeypatch):
-    with tempfile.TemporaryDirectory(prefix="krita-relay-cfg-", dir="/tmp") as short:
+    with tempfile.TemporaryDirectory(prefix="krita-relay-cfg-", dir=None if sys.platform == "win32" else "/tmp") as short:
         monkeypatch.setenv("KRITA_RELAY_CONFIG_DIR", short)
         yield Path(short) / "config.toml"
 
@@ -65,6 +66,9 @@ def test_modern_python_accepts_full_toml(private_config):
 
 def test_register_wires_configured_capacity_into_real_transport(private_config, monkeypatch, qapp):
     from krita_relay_bridge import ops, protocol
+    if sys.platform == "win32":
+        address = "\\\\.\\pipe\\krita-relay-" + uuid.uuid4().hex
+        monkeypatch.setattr(protocol, "socket_address", lambda: address)
     private_config.write_text("[request]\nbridge_queue_limit = 1\n")
     monkeypatch.setenv("KRITA_RELAY_CACHE_DIR", str(private_config.parent / "cache"))
     clients, calls, replies = [], [], []
@@ -100,7 +104,7 @@ def test_register_wires_configured_capacity_into_real_transport(private_config, 
     try:
         assert transport._queue._limit == 1
         for _ in range(3):
-            clients.append(connect(transport.address))
+            clients.append(connect(transport))
             handshake(qapp, clients[-1])
         clients[0].sendall(message("block", "status"))
         assert receive(qapp, clients[0])[0]["ok"]

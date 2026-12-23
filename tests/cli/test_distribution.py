@@ -131,7 +131,8 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
         run([uv, "build", "--wheel", "--out-dir", dist], cwd=source, env=env)
     venv = tmp_path / "release"
     run([uv, "venv", "--python", sys.executable, venv], cwd=tmp_path, env=env)
-    python = venv / "bin" / "python"
+    scripts = venv / ("Scripts" if os.name == "nt" else "bin")
+    python = scripts / ("python.exe" if os.name == "nt" else "python")
     wheel = next(dist.glob("*.whl"))
     with ZipFile(wheel) as archive:
         members = archive.namelist()
@@ -140,8 +141,9 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
         metadata_path = next(name for name in members if name.endswith(".dist-info/METADATA"))
         metadata = message_from_bytes(archive.read(metadata_path))
         assert metadata["Version"] == PLUGIN_VERSION
+        assert "krita_relay/windows.py" in members
         description = metadata.get_payload()
-        assert "uv tool install krita-relay && krita-relay setup" in description
+        assert "uv tool install krita-relay\nkrita-relay setup" in description.replace("\r\n", "\n")
         assert "Repository, https://github.com/enhengX/krita-relay" in metadata.get_all("Project-URL")
         assert "krita-relay bridge install" in description
         assert "https://invent.kde.org/graphics/krita" in description
@@ -158,7 +160,7 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
     env["KRITA_RELAY_CONFIG_DIR"] = str(tmp_path / "config")
     env["KRITA_RELAY_CACHE_DIR"] = str(tmp_path / "cache")
     env["KRITA_RELAY_PYKRITA_DIR"] = str(tmp_path / "pykrita")
-    executable = venv / "bin" / "krita-relay"
+    executable = scripts / ("krita-relay.exe" if os.name == "nt" else "krita-relay")
     assert run([executable, "--version"], cwd=tmp_path, env=env).strip() == PLUGIN_VERSION
     assert "Control Krita" in run([executable, "--help"], cwd=tmp_path, env=env)
     schema = json.loads(run([executable, "schema"], cwd=tmp_path, env=env))
@@ -199,6 +201,7 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
         "coord_space": "doc", "coord_region": None,
     }
     for args in COMMAND_DRY_RUNS:
+        args = [str(tmp_path / Path(arg).name) if arg.startswith("/tmp/") else arg for arg in args]
         dry = json.loads(run([executable, *args, "--dry-run"], cwd=tmp_path, env=env))
         assert dry["ok"] and dry["result"]["request"]["command"] == args[1]
     algorithm = """import importlib.util

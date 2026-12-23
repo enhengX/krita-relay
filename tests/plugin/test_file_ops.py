@@ -117,11 +117,11 @@ def export_op(monkeypatch):
 
 
 @pytest.mark.parametrize("dangling_symlink", [False, True])
-def test_export_refuses_existing_path_without_overwrite(export_op, tmp_path, dangling_symlink):
+def test_export_refuses_existing_path_without_overwrite(export_op, tmp_path, dangling_symlink, make_symlink):
     output = tmp_path / "output.png"
     missing = tmp_path / "missing.png"
     if dangling_symlink:
-        output.symlink_to(missing)
+        make_symlink(output, missing)
     else:
         output.write_bytes(b"original")
 
@@ -150,6 +150,7 @@ def test_export_rejects_non_boolean_overwrite(export_op, tmp_path):
     assert not output.exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows exports inherit ACLs, not POSIX mode bits")
 def test_export_normalizes_private_0600_mode_to_umask_or_prior_mode(tmp_path, monkeypatch):
     import os
     import stat

@@ -1,4 +1,3 @@
-import time
 from pathlib import Path
 
 import numpy as np
@@ -147,7 +146,7 @@ def run(command, params, bridge, *, layer_opt=None):
         bridge=bridge,
         target={"document_id": None},
         layer=layer_opt,
-        deadline_mono=time.monotonic() + 30,
+        deadline_mono=protocol.monotonic() + 30,
     )
 
 

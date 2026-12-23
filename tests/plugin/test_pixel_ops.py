@@ -1,11 +1,10 @@
 import struct
-from types import SimpleNamespace
 
 import pytest
 
 from krita_relay_bridge import protocol
 from krita_relay_bridge.dispatch import OpError
-from krita_relay_bridge.ops import build_ops, undo
+from krita_relay_bridge.ops import build_ops
 from krita_relay_bridge.qt_compat import QByteArray
 
 from .fakes import (SRGB, FakeDocument, FakeNode, FakeSelection, FakeView,
@@ -103,8 +102,7 @@ def test_create_writes_pixels_before_adding_above_the_source(tmp_path):
 ])
 def test_expiry_while_preparing_node_prevents_first_write(monkeypatch, params, tmp_path):
     now = 1.0
-    monkeypatch.setattr(protocol, "time", SimpleNamespace(monotonic=lambda: now))
-    monkeypatch.setattr(undo, "time", protocol.time)
+    monkeypatch.setattr(protocol, "monotonic", lambda: now)
     ops, doc, layer = setup()
     doc._selection = original = FakeSelection(1, 2, 3, 4)
     create = FakeDocument.createNode
@@ -354,9 +352,10 @@ def test_read_pixels_accepts_group_clone_fill_layers_and_rejects_mask(tmp_path):
         assert err_bad.value.code == protocol.UNSUPPORTED_OPERATION
 
 
-def test_read_pixels_confines_output_to_cache_and_rejects_symlinks(monkeypatch, tmp_path):
+@pytest.mark.parametrize("symlink", [False, True])
+def test_read_pixels_confines_output_to_cache_and_rejects_symlinks(monkeypatch, tmp_path, make_symlink, assert_private, symlink):
     cache = tmp_path / "cache"
-    (cache / "pixels").mkdir(parents=True)
+    (cache / "pixels").mkdir(parents=True, mode=0o700)
     monkeypatch.setenv("KRITA_RELAY_CACHE_DIR", str(cache))
     layer = FakeNode("Layer", bounds=(0, 0, 40, 20), pixels=b"\x00" * (40 * 20 * 4))
     doc = FakeDocument(width=40, height=20, layers=[layer], active_node=layer)
@@ -365,14 +364,16 @@ def test_read_pixels_confines_output_to_cache_and_rejects_symlinks(monkeypatch, 
     with pytest.raises(OpError) as err:
         ops["node.read_pixels"]({"out_path": str(outside)})
     assert err.value.code == protocol.INVALID_PARAMS and not outside.exists()
-    link = cache / "pixels" / "link.bin"
-    link.symlink_to(outside)
-    with pytest.raises(OpError) as err:
-        ops["node.read_pixels"]({"out_path": str(link)})
-    assert err.value.code == protocol.INVALID_PARAMS
+    if symlink:
+        link = cache / "pixels" / "link.bin"
+        make_symlink(link, outside)
+        with pytest.raises(OpError) as err:
+            ops["node.read_pixels"]({"out_path": str(link)})
+        assert err.value.code == protocol.INVALID_PARAMS
     inside = cache / "pixels" / "ok.bin"
     meta = ops["node.read_pixels"]({"out_path": str(inside)})
-    assert meta["width"] == 40 and inside.stat().st_mode & 0o777 == 0o600
+    assert meta["width"] == 40
+    assert_private(inside, 0o600)
 
 
 @pytest.mark.parametrize("depth,code,gray,linear,alpha", [

@@ -1,5 +1,4 @@
 import os
-import stat
 import time
 
 import pytest
@@ -8,18 +7,19 @@ from krita_relay.paths import gc_pixels,pixel_exchange
 from krita_relay.contract.wire.protocol import cache_dir
 
 
-def test_private_creation_cleanup_and_current_paths_excluded(tmp_path,monkeypatch):
+def test_private_creation_cleanup_and_current_paths_excluded(tmp_path, monkeypatch, assert_private):
     monkeypatch.setenv('KRITA_RELAY_CONFIG_DIR',str(tmp_path/'config'))
     monkeypatch.setenv('KRITA_RELAY_CACHE_DIR',str(tmp_path/'cache'))
     with pytest.raises(RuntimeError):
         with pixel_exchange() as paths:
             assert len(set(paths))==2
             for path in paths:
-                assert path.is_file() and stat.S_IMODE(path.stat().st_mode)==0o600
+                assert path.is_file()
+                assert_private(path, 0o600)
                 os.utime(path,(0,0))
             req_dir = paths[0].parent
             assert req_dir == paths[1].parent and req_dir.name.startswith("req-")
-            assert stat.S_IMODE(req_dir.stat().st_mode) == 0o700
+            assert_private(req_dir, 0o700)
             os.utime(req_dir, (0, 0))
             gc_pixels(exclude=(req_dir,))
             assert all(path.is_file() for path in paths)

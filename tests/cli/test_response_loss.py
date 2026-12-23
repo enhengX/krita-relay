@@ -1,6 +1,5 @@
 import json
 import socket
-import time
 import pytest
 from krita_relay.contract.wire import protocol
 from krita_relay.ops_client import OpsClient, ClientError
@@ -19,7 +18,7 @@ def test_actual_client_write_response_lost_is_unknown_and_never_retried(tmp_path
         if failure=='malformed':
             conn.sendall(b'{invalid}\n')
         return None
-    deadline=time.monotonic()+2
+    deadline=protocol.monotonic()+2
     with socket_bridge(tmp_path,handler) as (discovery,calls):
         with OpsClient('write',deadline,discovery=discovery) as client:
             with pytest.raises(ClientError) as caught:
@@ -37,7 +36,7 @@ def test_actual_client_write_response_lost_is_unknown_and_never_retried(tmp_path
 def test_connection_failure_before_write_not_unknown(tmp_path):
     path=tmp_path/'bridge.json'
     path.write_text(json.dumps({'address':str(tmp_path/'absent.sock')}))
-    with OpsClient('write',time.monotonic()+1,discovery=path) as client:
+    with OpsClient('write',protocol.monotonic()+1,discovery=path) as client:
         with pytest.raises(ClientError) as caught:
             client.call('filter.create_mask',{})
     assert not caught.value.business_sent
@@ -46,7 +45,7 @@ def test_connection_failure_before_write_not_unknown(tmp_path):
 
 def test_hello_eof_before_business_not_unknown(tmp_path):
     with socket_bridge(tmp_path,lambda request,conn:None) as (discovery,calls):
-        with OpsClient('write',time.monotonic()+1,discovery=discovery) as client:
+        with OpsClient('write',protocol.monotonic()+1,discovery=discovery) as client:
             with pytest.raises(ClientError) as caught:
                 client.call('filter.create_mask',{})
         assert not caught.value.unknown_result
@@ -54,7 +53,7 @@ def test_hello_eof_before_business_not_unknown(tmp_path):
 
 
 def test_hello_and_multiple_calls_use_original_deadline(tmp_path):
-    deadline=time.monotonic()+1
+    deadline=protocol.monotonic()+1
     with socket_bridge(tmp_path,lambda request,conn:{'protocol_version':1}) as (discovery,calls):
         with OpsClient('state',deadline,discovery=discovery) as client:
             for op in ['status','doc.info','undo.state']:
@@ -66,7 +65,7 @@ def test_hello_and_multiple_calls_use_original_deadline(tmp_path):
 @pytest.mark.parametrize("version", [3, 999])
 def test_hello_protocol_mismatch_prevents_business(tmp_path, version):
     with socket_bridge(tmp_path,lambda request,conn:{'protocol_version':version}) as (discovery,calls):
-        with OpsClient('write',time.monotonic()+1,discovery=discovery) as client:
+        with OpsClient('write',protocol.monotonic()+1,discovery=discovery) as client:
             with pytest.raises(protocol.OpError,match='PROTOCOL_MISMATCH'):
                 client.call('filter.create_mask',{})
         assert [message['op'] for message in calls]==['hello']
@@ -81,7 +80,7 @@ def test_remaining_budget_decreases_across_handshake_and_aggregate_calls(tmp_pat
         return budget
     monkeypatch.setattr(protocol,'remaining',observe)
     with socket_bridge(tmp_path,lambda request,conn:{'protocol_version':1}) as (discovery,calls):
-        with OpsClient('read',time.monotonic()+2,discovery=discovery) as client:
+        with OpsClient('read',protocol.monotonic()+2,discovery=discovery) as client:
             client.call('status')
             client.call('doc.info')
             client.call('undo.state')

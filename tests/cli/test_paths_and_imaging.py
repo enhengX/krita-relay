@@ -12,16 +12,16 @@ def test_document_coordinates_use_independent_axes():
     assert 167/(299/1031)!=577
 
 
-def test_paths_are_private_and_env_respected(tmp_path,monkeypatch):
+def test_paths_are_private_and_env_respected(tmp_path, monkeypatch, assert_private):
     monkeypatch.setenv('KRITA_RELAY_CONFIG_DIR',str(tmp_path/'config'))
     monkeypatch.setenv('KRITA_RELAY_CACHE_DIR',str(tmp_path/'cache'))
     paths.prepare_paths()
     for directory in [paths.config_dir(),paths.cache_dir(),*(paths.cache_dir()/n for n in ['views','pixels','run'])]:
-        assert directory.stat().st_mode & 0o777==0o700
+        assert_private(directory, 0o700)
     output=paths.cache_dir()/'views'/'one.png'
     output.write_bytes(b'png')
     paths.private_file(output)
-    assert output.stat().st_mode & 0o777==0o600
+    assert_private(output, 0o600)
 
 
 def test_gc_expires_old_and_over_limit_but_preserves_pending(tmp_path,monkeypatch):

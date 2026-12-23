@@ -4,6 +4,7 @@ import socket
 import sys
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,9 @@ from .transport_helpers import connect, handshake, message, pump, receive
 
 @pytest.fixture
 def address():
+    if sys.platform == "win32":
+        yield "\\\\.\\pipe\\krita-relay-" + uuid.uuid4().hex
+        return
     with tempfile.TemporaryDirectory(prefix="krita-relay-", dir="/tmp") as directory:
         yield str(Path(directory) / "b.sock")
 
@@ -38,7 +42,7 @@ def test_two_requests_in_one_write_get_ordered_replies(qapp, address, tmp_path):
     transport = make_transport(address, tmp_path / "config/bridge.json")
     assert transport.start()
     try:
-        with connect(address) as client:
+        with connect(transport) as client:
             handshake(qapp, client)
             client.sendall(message(1, "echo", {"n": 1}) + message(2, "echo", {"n": 2}))
             replies = receive(qapp, client, 2)
@@ -55,12 +59,15 @@ def test_business_runs_after_native_socket_finishes_ready_read(qapp, address, tm
                                {"target": lambda p: order.append("business") or {}})
     assert transport.start()
     try:
-        with connect(address) as client:
+        with connect(transport) as client:
             handshake(qapp, client)
             server_socket = next(iter(transport._clients))
-            native_socket = server_socket.findChild(QAbstractSocket)
-            assert native_socket is not None
-            native_socket.channelReadyRead.connect(lambda channel: order.append("native-read-finished"))
+            if sys.platform == "win32":
+                server_socket.readyRead.connect(lambda: order.append("native-read-finished"))
+            else:
+                native_socket = server_socket.findChild(QAbstractSocket)
+                assert native_socket is not None
+                native_socket.channelReadyRead.connect(lambda channel: order.append("native-read-finished"))
             client.sendall(message("target", "target"))
             assert receive(qapp, client)[0]["ok"]
             assert order == ["native-read-finished", "business"]
@@ -72,7 +79,7 @@ def test_request_split_across_writes(qapp, address, tmp_path):
     transport = make_transport(address, tmp_path / "config/bridge.json")
     assert transport.start()
     try:
-        with connect(address) as client:
+        with connect(transport) as client:
             handshake(qapp, client)
             data = message(5, "echo", {"k": "v"})
             client.sendall(data[:7])
@@ -120,12 +127,13 @@ def test_stale_discovery_is_replaced(qapp, address, tmp_path):
         transport.stop()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="named pipes have no socket file")
 def test_leftover_socket_file_is_removed(qapp, address, tmp_path):
     Path(address).write_text("leftover")
     transport = make_transport(address, tmp_path / "bridge.json")
     assert transport.start()
     try:
-        with connect(address):
+        with connect(transport):
             pass
     finally:
         transport.stop()
@@ -146,7 +154,7 @@ def test_multi_client_requests_during_handler_stay_serial(qapp, address, tmp_pat
     assert transport.start()
     try:
         for _ in range(2):
-            clients.append(connect(address))
+            clients.append(connect(transport))
             handshake(qapp, clients[-1])
         clients[0].sendall(message(1, "slow"))
         receive(qapp, clients[0])
@@ -168,7 +176,8 @@ def test_peer_close_cancels_queued_edit_at_real_transport_handoff(
     def close_peer():
         try:
             assert target_queued.wait(3)
-            clients[1].shutdown(socket.SHUT_RDWR)
+            if sys.platform != "win32":
+                clients[1].shutdown(socket.SHUT_RDWR)
             clients[1].close()
             peer_closed.set()
         except BaseException as error:
@@ -204,7 +213,7 @@ def test_peer_close_cancels_queued_edit_at_real_transport_handoff(
     worker = threading.Thread(target=close_peer)
     try:
         for _ in range(2):
-            clients.append(connect(address))
+            clients.append(connect(transport))
             handshake(qapp, clients[-1])
         worker.start()
         clients[0].sendall(message(1, "slow"))
@@ -239,7 +248,7 @@ def test_real_transport_queue_full_returns_busy_without_target_handler(qapp, add
     assert transport.start()
     try:
         for _ in range(3):
-            clients.append(connect(address))
+            clients.append(connect(transport))
             handshake(qapp, clients[-1])
         clients[0].sendall(message(1, "slow"))
         assert receive(qapp, clients[0])[0]["ok"]
@@ -256,7 +265,7 @@ def test_oversized_newline_terminated_request_is_rejected_and_disconnects(qapp, 
     transport = make_transport(address, tmp_path / "bridge.json")
     assert transport.start()
     try:
-        with connect(address) as client:
+        with connect(transport) as client:
             handshake(qapp, client)
             client.sendall(b'{"id":"big","op":"echo","params":{"blob":"' + b"a" * 1088 + b'"}}\n')
             replies = receive(qapp, client)

@@ -49,3 +49,48 @@ jobs:
 
       - name: Build distributions
         run: uv build
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: conda-incubator/setup-miniconda@v4
+        with:
+          miniforge-version: latest
+          activate-environment: krita-relay
+          python-version: ${{ matrix.python-version }}
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install locked dependencies in Conda
+        run: |
+          uv export --python "$env:CONDA_PREFIX\python.exe" --locked --no-emit-project --quiet --output-file "$env:RUNNER_TEMP\requirements.txt"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install -r "$env:RUNNER_TEMP\requirements.txt"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install --no-deps -e .
+
+      - name: Check protocol sync
+        run: python scripts/sync_protocol.py --check
+
+      - name: Lint
+        run: python -m ruff check cli bridge scripts tests
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+
+      - name: Build distributions
+        run: uv build --python "$env:CONDA_PREFIX\python.exe"

@@ -1,5 +1,4 @@
 import json
-import time
 
 import pytest
 
@@ -64,7 +63,7 @@ def run(command, params, bridge, *, layer_opt=None):
         bridge=bridge,
         target={"document_id": None},
         layer=layer_opt,
-        deadline_mono=time.monotonic() + 30,
+        deadline_mono=protocol.monotonic() + 30,
     )
 
 

@@ -296,9 +296,8 @@ def test_placement_deadline_distinguishes_confirmed_add_from_unknown_move(monkey
     front_view = window.addView(front)
     app.docs.append(front)
     clock, triggers = [10.0], []
-    monkeypatch.setattr(undo, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None),
-                        raising=False)
-    monkeypatch.setattr(protocol, "time", undo.time)
+    monkeypatch.setattr(undo, "time", SimpleNamespace(sleep=lambda _: None))
+    monkeypatch.setattr(protocol, "monotonic", lambda: clock[0])
     action = app.action("move_layer_down")
     trigger = action.trigger
 

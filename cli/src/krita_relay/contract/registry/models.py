@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import os
 from colorsys import rgb_to_hsv
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
@@ -73,7 +74,7 @@ def _non_empty(value: str, field: str) -> None:
 
 
 def _require_abs_path(value: str) -> None:
-    if not os.path.isabs(value):
+    if "\0" in value or not Path(value).is_absolute():
         raise ValueError("path must be absolute")
 
 

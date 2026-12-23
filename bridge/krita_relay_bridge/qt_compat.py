@@ -1,7 +1,7 @@
 """PyQt5 imports and constant aliases for Krita 5."""
 from __future__ import annotations
 
-from PyQt5.QtCore import QAbstractItemModel, QByteArray, QCoreApplication, QModelIndex, QSize, QTimer, Qt
+from PyQt5.QtCore import QAbstractItemModel, QByteArray, QCoreApplication, QModelIndex, QObject, QSize, QTimer, Qt, pyqtSlot
 from PyQt5.QtGui import QColor, QImage
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QApplication
@@ -25,10 +25,12 @@ __all__ = [
     "QLocalServer",
     "QLocalSocket",
     "QModelIndex",
+    "QObject",
     "QSize",
     "QT_API",
     "QTimer",
     "Qt",
     "SMOOTH_TRANSFORMATION",
     "USER_ACCESS_OPTION",
+    "pyqtSlot",
 ]

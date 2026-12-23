@@ -472,9 +472,9 @@ def test_render_backdrop_and_grid_stay_inside_the_output(tmp_path, backdrop, qap
     assert plain != grid
 
 
-def test_grid_renders_at_high_zoom_and_cache_confinement(monkeypatch, tmp_path, qapp):
+def test_grid_renders_at_high_zoom_and_cache_confinement(monkeypatch, tmp_path, qapp, assert_private):
     cache = tmp_path / "cache"
-    (cache / "views").mkdir(parents=True)
+    (cache / "views").mkdir(parents=True, mode=0o700)
     monkeypatch.setenv("KRITA_RELAY_CACHE_DIR", str(cache))
     doc = FakeDocument(width=200, height=200)
     blank = QImage(10, 10, QImage.Format_ARGB32)
@@ -490,7 +490,8 @@ def test_grid_renders_at_high_zoom_and_cache_confinement(monkeypatch, tmp_path, 
     view_out = cache / "views" / "zoom.png"
     res = op({"out_path": str(view_out), "region": {"x": 0, "y": 0, "width": 10, "height": 10},
               "max_size": 1024, "grid": True})
-    assert res["scale_x"] == 1.0 and res["has_grid"] is True and view_out.stat().st_mode & 0o777 == 0o600
+    assert res["scale_x"] == 1.0 and res["has_grid"] is True
+    assert_private(view_out, 0o600)
     high_zoom = render._grid(blank, 0, 0, 100.0, 100.0)
     assert not high_zoom.isNull() and (high_zoom.width(), high_zoom.height()) == (10, 10)
 
