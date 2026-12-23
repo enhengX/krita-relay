@@ -1,6 +1,6 @@
 # Tests
 
-Use the [development environment](../CONTRIBUTING.md) and run `python -m pytest -q --ignore=tests/cli/test_distribution.py` for the source tests. On macOS use `QT_QPA_PLATFORM=offscreen uv run --locked pytest -q --ignore=tests/cli/test_distribution.py`. The suite uses local named pipes on Windows and Unix sockets on macOS. Tests that need Windows symlink privileges skip when those privileges are unavailable.
+Use the [development environment](../CONTRIBUTING.md) and run `python -m pytest -q --ignore=tests/cli/test_distribution.py` for the source tests. On macOS and Linux use `QT_QPA_PLATFORM=offscreen uv run --locked pytest -q --ignore=tests/cli/test_distribution.py`. Routine CI exercises named pipes on Windows and Unix sockets on Linux. Run the separate macOS checks manually before a release. Tests that need Windows symlink privileges skip when those privileges are unavailable.
 
 Run `python -m pytest -q tests/cli/test_distribution.py` separately for [package checks](../CONTRIBUTING.md#github-actions). A plain `python -m pytest -q` includes both suites.
 

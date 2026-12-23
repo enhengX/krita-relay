@@ -2,11 +2,6 @@ name: Package checks and PyPI release
 
 on:
   workflow_dispatch:
-    inputs:
-      apple_silicon:
-        description: Verify on Apple silicon (manual runs never publish)
-        type: boolean
-        default: false
   release:
     types: [published]
 
@@ -55,7 +50,6 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       distribution_artifact: distributions
-      apple_silicon: ${{ inputs.apple_silicon || false }}
 
   publish:
     needs: test

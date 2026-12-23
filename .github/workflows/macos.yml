@@ -1,0 +1,53 @@
+name: macOS pre-release checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      apple_silicon:
+        description: Run on Apple silicon instead of Intel
+        type: boolean
+        default: false
+      test_packages:
+        description: Also test temporary wheel and source archive installs on Python 3.13
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: ${{ inputs.apple_silicon && 'macos-26' || 'macos-26-intel' }}
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      # Keep all versions on one Mac and report every failure.
+      - name: Run source tests in isolated environments
+        env:
+          PYTHONPATH: ${{ github.workspace }}/cli/src
+        run: |
+          failed=()
+          for version in 3.11 3.12 3.13 3.14; do
+            echo "::group::Python $version"
+            export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/venv-$version"
+            if ! uv sync --locked --no-install-project --python "$version" ||
+               ! "$UV_PROJECT_ENVIRONMENT/bin/python" -m pytest -q --ignore=tests/cli/test_distribution.py; then
+              failed+=("$version")
+            fi
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            echo "::error::Failed Python versions: ${failed[*]}"
+            exit 1
+          fi
+
+      - name: Test package installs on Python 3.13
+        if: inputs.test_packages
+        run: |
+          "$RUNNER_TEMP/venv-3.13/bin/python" -m pytest -q tests/cli/test_distribution.py
