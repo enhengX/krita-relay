@@ -45,7 +45,7 @@ Review the result. Record `undo_steps` and `undo_command` for each edit. Before 
 
 ## Setup
 
-When asked to install the CLI, check for Git and uv, then run `uv tool install git+https://github.com/enhengX/krita-relay.git`. If the user provides a local checkout, use its absolute path in place of the Git URL.
+When asked to install the CLI, check for uv and run `uv tool install krita-relay` to install from PyPI. To switch an existing GitHub installation to PyPI, use `uv tool install --reinstall krita-relay`.
 
 From the image project root, run `krita-relay setup` for Codex or `krita-relay setup --target claude` for Claude Code. Append `--scope global` only for a user-wide skill. For a custom parent skills directory use `--dest` alone.
 

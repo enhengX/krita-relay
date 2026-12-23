@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 - 2026-12-22
+## 0.1.0 - 2026-12-23
 
 - Introduced the `krita-relay` CLI, KritaRelay Bridge and the `krita-relay` agent skill for macOS and Krita 5.
 - Added `krita-relay setup` to check local permissions and install KritaRelay Bridge and the agent skill. Use `--target claude` for Claude Code, `--scope global` for all projects or `--dest` for a custom skills directory.

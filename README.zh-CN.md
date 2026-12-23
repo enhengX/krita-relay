@@ -8,12 +8,12 @@ KritaRelay 让 Codex、Claude Code 等视觉 Agent 直接在 Krita 里修图。�
 
 ## 让 Agent 安装
 
-目前支持 **macOS 上的 Krita 5（Qt5 / PyQt5）**。用能看图、读写本地文件和运行终端命令的 Agent 打开**修图项目文件夹**，把下面这段话发给它。
+[PyPI 上的 KritaRelay](https://pypi.org/project/krita-relay/) 包含 CLI、插件和 Skill，支持 **macOS 上的 Krita 5（Qt5 / PyQt5）**。用能看图、读写本地文件和运行终端命令的 Agent 打开**修图项目文件夹**，把下面这段话发给它。
 
 ```text
-请帮我安装 KritaRelay。先检查 Git 和 uv，缺少时按各自的官方指南安装。
-运行下面的命令，从 GitHub 安装 CLI。
-uv tool install git+https://github.com/enhengX/krita-relay.git
+请帮我安装 KritaRelay。如果缺少 uv，先按 uv 官方指南安装。
+运行下面的命令，从 PyPI 安装 CLI。
+uv tool install krita-relay
 在当前修图项目根目录选一条命令安装 Krita 插件和 Skill。
 - Codex 用 krita-relay setup
 - Claude Code 用 krita-relay setup --target claude
@@ -23,8 +23,6 @@ uv tool install git+https://github.com/enhengX/krita-relay.git
 ```
 
 **首次启用插件**时，打开 Krita，在「偏好设置 → Python 插件管理」勾选 **KritaRelay Bridge**，重启 Krita，再告诉 Agent「已重启」。如果安装时 Krita 已经打开，先重启一次让它发现插件。[查看 Krita 插件说明](https://docs.krita.org/en/user_manual/python_scripting/install_custom_python_plugin.html)
-
-默认安装 `main` 分支的最新提交。如果已有本地源码，把提示词里的 `uv` 命令替换为 `uv tool install "/本地仓库的绝对路径/krita-relay"`。
 
 ## 导入和调用 Skill
 
@@ -44,7 +42,8 @@ uv tool install git+https://github.com/enhengX/krita-relay.git
 
 - 缺少 [uv](https://docs.astral.sh/uv/getting-started/installation/) 时可用 Homebrew 安装。找不到 `krita-relay` 时，当前终端可用 `"$(uv tool dir --bin)/krita-relay" setup`。运行 `uv tool update-shell` 后重开终端和 Agent。
 - 连接失败时，查看 `krita-relay doctor` 返回的 `error.details.next_step`。已装 CLI、只缺插件时运行 `krita-relay bridge install`。
-- 更新从 GitHub 安装的版本时，运行 `uv tool upgrade krita-relay`，用原来的选项重跑 `setup` 并重启 Krita。其他项目用 `skill install` 更新。已有 Skill 内容不同时，默认备份路径见 `result.skill.warnings` 或单独安装时的 `result.warnings`。
+- 如果之前从 GitHub 安装，运行 `uv tool install --reinstall krita-relay` 切换到 PyPI。以后升级时运行 `uv tool upgrade krita-relay`。
+- 切换或升级后，用原来的选项重跑 `setup` 并重启 Krita。其他项目用 `skill install` 更新。已有 Skill 内容不同时，默认备份路径见 `result.skill.warnings` 或单独安装时的 `result.warnings`。
 - 卸载时先停用插件、退出 Krita，运行 `uv tool uninstall krita-relay`。在 `~/Library/Application Support/krita/pykrita/` 中只移除 `krita_relay_bridge/` 和 `krita_relay_bridge.desktop`。保留自己的修改后，再移除对应的 Skill 目录。
 
 </details>
