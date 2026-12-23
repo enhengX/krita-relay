@@ -17,7 +17,11 @@ permissions:
 
 jobs:
   test:
-    runs-on: ${{ inputs.apple_silicon && 'macos-26' || 'macos-26-intel' }}
+    # Retry on a different runner pool when Intel Macs are unavailable.
+    # Manual runs keep the architecture selected by the maintainer.
+    runs-on: >-
+      ${{ (inputs.apple_silicon || (github.event_name != 'workflow_dispatch' && github.run_attempt > 1))
+          && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false

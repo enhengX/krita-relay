@@ -26,7 +26,7 @@ Use the native Windows Qt backend for the actual Krita application. For an edita
 
 The locked OpenCV wheels for macOS require macOS 15 or later. On older releases, syncing the development environment may require building OpenCV from source.
 
-CI runs Python 3.11 through 3.14 on Windows and Intel macOS 26. To run the macOS checks on Apple silicon, open **Actions → CI → Run workflow** and select **Run on Apple silicon**.
+CI runs Python 3.11 through 3.14 on Windows and macOS 26. Automated runs use Intel Macs first. Re-running macOS jobs uses Apple silicon so a retry can get a runner from a different pool. For manual runs, **Actions → CI → Run workflow → Run on Apple silicon** controls the architecture for all attempts.
 
 Run the same checks as CI from the repository root.
 
