@@ -15,10 +15,11 @@ import win32security as security
 import winerror
 
 
-def _user_sid():
+def _token_sids():
     token = security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
     try:
-        return security.GetTokenInformation(token, security.TokenUser)[0]
+        user = security.GetTokenInformation(token, security.TokenUser)[0]
+        return user, security.GetTokenInformation(token, security.TokenOwner)
     finally:
         token.Close()
 
@@ -28,16 +29,20 @@ def check_private_path(path: Path) -> None:
     if path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise PermissionError(f"Unexpected reparse point in private path: {path}")
     try:
-        user = _user_sid()
+        user, default_owner = _token_sids()
+        admins = security.CreateWellKnownSid(security.WinBuiltinAdministratorsSid, None)
         info = security.GetFileSecurity(
             str(path), security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION)
+        owner = info.GetSecurityDescriptorOwner()
         acl = info.GetSecurityDescriptorDacl()
-        if info.GetSecurityDescriptorOwner() != user or acl is None:
-            raise PermissionError(f"Expected current-user ownership and a private ACL for {path}")
+        # Elevated tokens can create files owned by BUILTIN\Administrators.
+        # Accept that group only when it is this process's default owner.
+        if acl is None or (owner != user and not (owner == admins == default_owner)):
+            raise PermissionError(f"Expected private permissions and ownership for {path}")
         trusted = (
             user,
             security.CreateWellKnownSid(security.WinLocalSystemSid, None),
-            security.CreateWellKnownSid(security.WinBuiltinAdministratorsSid, None),
+            admins,
             security.ConvertStringSidToSid("S-1-3-4"),  # OWNER RIGHTS
         )
         for index in range(acl.GetAceCount()):
@@ -66,7 +71,8 @@ class NamedPipe:
                 win32con.OPEN_EXISTING, win32con.FILE_FLAG_OVERLAPPED | win32con.SECURITY_SQOS_PRESENT, None)
             try:
                 info = security.GetSecurityInfo(handle, security.SE_KERNEL_OBJECT, security.OWNER_SECURITY_INFORMATION)
-                if info.GetSecurityDescriptorOwner() != _user_sid():
+                user, _ = _token_sids()
+                if info.GetSecurityDescriptorOwner() != user:
                     raise PermissionError("The Bridge pipe belongs to another user")
             except BaseException:
                 handle.Close()

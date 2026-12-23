@@ -122,6 +122,8 @@ def test_export_refuses_existing_path_without_overwrite(export_op, tmp_path, dan
     missing = tmp_path / "missing.png"
     if dangling_symlink:
         make_symlink(output, missing)
+        # Windows readlink() can return a path with an extended-length prefix.
+        original_target = output.readlink()
     else:
         output.write_bytes(b"original")
 
@@ -129,7 +131,7 @@ def test_export_refuses_existing_path_without_overwrite(export_op, tmp_path, dan
         export_op({"path": str(output)})
     assert error.value.code == protocol.INVALID_PARAMS
     if dangling_symlink:
-        assert output.readlink() == missing and not missing.exists()
+        assert output.readlink() == original_target and not missing.exists()
     else:
         assert output.read_bytes() == b"original"
 

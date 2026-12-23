@@ -27,6 +27,40 @@ def test_default_paths_and_wire_clock(tmp_path, monkeypatch):
     assert protocol.monotonic is time.perf_counter
 
 
+def test_private_path_checks_token_owner_and_acl_independently(tmp_path, monkeypatch):
+    import ntsecuritycon
+    import win32security as security
+    from krita_relay import windows
+
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    info = security.GetFileSecurity(
+        str(private), security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION)
+    user, _ = windows._token_sids()
+    admins = security.CreateWellKnownSid(security.WinBuiltinAdministratorsSid, None)
+    users = security.CreateWellKnownSid(security.WinBuiltinUsersSid, None)
+    # Exercise elevated and regular tokens without changing the on-disk ACL.
+    monkeypatch.setattr(security, "GetFileSecurity", lambda *_: info)
+    info.SetSecurityDescriptorOwner(admins, False)
+    monkeypatch.setattr(windows, "_token_sids", lambda: (user, user))
+    with pytest.raises(PermissionError, match="ownership"):
+        windows.check_private_path(private)
+    monkeypatch.setattr(windows, "_token_sids", lambda: (user, admins))
+    windows.check_private_path(private)
+    info.SetSecurityDescriptorOwner(users, False)
+    monkeypatch.setattr(windows, "_token_sids", lambda: (user, users))
+    with pytest.raises(PermissionError, match="ownership"):
+        windows.check_private_path(private)
+
+    info.SetSecurityDescriptorOwner(admins, False)
+    monkeypatch.setattr(windows, "_token_sids", lambda: (user, admins))
+    acl = info.GetSecurityDescriptorDacl()
+    acl.AddAccessAllowedAce(security.ACL_REVISION, ntsecuritycon.FILE_GENERIC_READ, users)
+    info.SetSecurityDescriptorDacl(True, acl, False)
+    with pytest.raises(PermissionError, match="private permissions"):
+        windows.check_private_path(private)
+
+
 @pytest.mark.parametrize("command", [("file", "+open"), ("file", "+export"), ("layer", "+import")])
 def test_paths_must_include_a_drive_or_unc_share(command):
     model = lookup(*command).model
