@@ -6,6 +6,8 @@ from ..dispatch import OpError
 from ..qt_compat import QByteArray
 from .common import (find_node, insert_node, node_uuid, require_abs_path, require_cache_output_path,
                      resolve_placement, scratch_document, write_private_bytes, write_result)
+from .outcomes import WriteEffect, attachment_before, verify_attachment
+from .undo import check_deadline
 
 SRGB_PROFILE = "sRGB-elle-V2-srgbtrc.icc"
 BYTES_PER_CHANNEL = {"U8": 1, "U16": 2, "F16": 2, "F32": 4}
@@ -175,40 +177,46 @@ def ops(ctx) -> dict:
                 "x": x, "y": y, "width": w, "height": h, **fmt}
 
     def create(params, *, deadline_mono=None):
-        node_type, name = params.get("type"), params.get("name")
-        if node_type not in ("paintlayer", "maskedcopy"):
-            raise OpError(protocol.INVALID_PARAMS, "type must be paintlayer or maskedcopy")
-        if not isinstance(name, str) or not name.strip():
-            raise OpError(protocol.INVALID_PARAMS, "name must be a non-empty string")
-        doc_id, doc = ctx.documents.resolve(params.get("document_id"))
-        convert = params.get("convert_from_srgb", False)
-        if not isinstance(convert, bool):
-            raise OpError(protocol.INVALID_PARAMS, "convert_from_srgb must be a boolean")
-        placement = resolve_placement(doc, params)
-        data, x, y, w, h = _initial_pixels(ctx.app(), doc, params.get("pixels"), convert)
-        source = placement[1] if params.get("above") else None
-        mask = _source_mask(doc, source, (x, y, w, h)) if node_type == "maskedcopy" else None
+        with WriteEffect(None) as effect:
+            node_type, name = params.get("type"), params.get("name")
+            if node_type not in ("paintlayer", "maskedcopy"):
+                raise OpError(protocol.INVALID_PARAMS, "type must be paintlayer or maskedcopy")
+            if not isinstance(name, str) or not name.strip():
+                raise OpError(protocol.INVALID_PARAMS, "name must be a non-empty string")
+            doc_id, doc = ctx.documents.resolve(params.get("document_id"))
+            effect.document_id = doc_id
+            convert = params.get("convert_from_srgb", False)
+            if not isinstance(convert, bool):
+                raise OpError(protocol.INVALID_PARAMS, "convert_from_srgb must be a boolean")
+            placement = resolve_placement(doc, params)
+            data, x, y, w, h = _initial_pixels(ctx.app(), doc, params.get("pixels"), convert)
+            source = placement[1] if params.get("above") else None
+            mask = _source_mask(doc, source, (x, y, w, h)) if node_type == "maskedcopy" else None
 
-        def make_node(parent):
-            node = doc.createNode(name, "paintlayer")
-            if node is not None and not node.setPixelData(QByteArray(data), x, y, w, h):
-                raise OpError(protocol.OPERATION_FAILED, "Krita refused the pixel data")
-            return node
+            def make_node(parent):
+                node = doc.createNode(name, "paintlayer")
+                if node is not None and not node.setPixelData(QByteArray(data), x, y, w, h):
+                    raise OpError(protocol.OPERATION_FAILED, "Krita refused the pixel data")
+                return node
 
-        def after_add(node):
-            doc.setActiveNode(node)
-            doc.refreshProjection()
-            doc.waitForDone()
+            def after_add(node):
+                doc.setActiveNode(node)
+                doc.refreshProjection()
+                doc.waitForDone()
 
-        result = insert_node(ctx, doc_id, doc, placement, make_node, deadline_mono=deadline_mono,
-                             after_add=after_add)
-        if mask is not None:
-            if not source.addChildNode(mask, None):
-                raise OpError(protocol.OPERATION_FAILED, "Created the result layer but could not mask its source. "
-                              "One edit was applied. Inspect the layer tree before retrying.")
-            doc.refreshProjection()
-            step = write_result(ctx, doc_id, doc, 1)
-            result.update(undo_steps=2, undo_command=step["undo_command"], source_mask=node_uuid(mask))
-        return result
+            effect.needs_mask = mask is not None
+            result = insert_node(ctx, doc_id, doc, placement, make_node, deadline_mono=deadline_mono,
+                                 after_add=after_add, effect=effect)
+            if mask is not None:
+                snapshot = attachment_before(ctx, doc, source, mask, None, "transparencymask")
+                check_deadline(deadline_mono, doc_id, effect.steps)
+                effect.begin("attach_source_mask")
+                accepted = source.addChildNode(mask, None)
+                if accepted:
+                    doc.refreshProjection()
+                step = write_result(ctx, doc_id, doc, 1,
+                                    verify=lambda: verify_attachment(ctx, doc, effect, snapshot, accepted))
+                result.update(undo_steps=2, undo_command=step["undo_command"], source_mask=snapshot.node_id)
+            return effect.success(result)
 
     return {"node.read_pixels": read_pixels, "node.create": create}

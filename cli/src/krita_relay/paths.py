@@ -7,6 +7,7 @@ import time
 import tempfile
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from krita_relay.contract.wire import protocol
 from krita_relay.contract.wire.protocol import cache_dir, config_dir
 
 PENDING_VIEW_TTL_SECONDS = 24 * 60 * 60
@@ -80,11 +81,16 @@ def gc_pixels(*, now: float | None = None, exclude=()):
                         path.unlink()
 
 
+class PixelCleanupError(protocol.OpError):
+    """The exchange finished but its private cache could not be removed."""
+
+
 @contextmanager
 def pixel_exchange():
     prepare_paths()
     directory = Path(tempfile.mkdtemp(prefix="req-", dir=cache_dir() / "pixels"))
     paths = []
+    completed = False
     try:
         for _ in range(2):
             fd, name = tempfile.mkstemp(prefix="px-", suffix=".bin", dir=directory)
@@ -92,6 +98,14 @@ def pixel_exchange():
             paths.append(Path(name))
         gc_pixels(exclude=(directory,))
         yield tuple(paths)
+        completed = True
     finally:
-        with suppress(FileNotFoundError):
+        try:
             shutil.rmtree(directory)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            # Keep an in-flight write error intact. gc_pixels can reclaim stale directories.
+            if completed:
+                raise PixelCleanupError(protocol.OPERATION_FAILED,
+                                        "Could not clean up the private pixel cache") from None

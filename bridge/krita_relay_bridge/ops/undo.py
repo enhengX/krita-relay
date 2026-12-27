@@ -218,7 +218,7 @@ def move_baseline(ctx, doc_id, doc, deadline, remaining, confirmed=0, *, precedi
     return cursor, proven_capacity
 
 
-def confirm_move(ctx, doc_id, doc, action, deadline, position_matches, capacity_floor):
+def confirm_move(ctx, doc_id, doc, action, deadline, position_matches, capacity_floor, *, before_trigger=None):
     app = ctx.app()
     translate = getattr(app, "krita_i18nc", None)
     command = "Lower Nodes"
@@ -232,6 +232,8 @@ def confirm_move(ctx, doc_id, doc, action, deadline, position_matches, capacity_
 
     baseline, _ = move_baseline(ctx, doc_id, doc, deadline, remaining=1, confirmed=1, capacity_floor=capacity_floor)
     try:
+        if before_trigger is not None:
+            before_trigger()
         action.trigger()
         doc.waitForDone()
         while protocol.monotonic() < deadline:

@@ -19,7 +19,7 @@ def fill_ops(monkeypatch):
     doc.fill_calls = []
 
     def create_fill(name, generator, info, selection):
-        node = FakeNode(name, "filllayer")
+        node = FakeNode(name, "filllayer", uuid="00000000-0000-0000-0000-0000000000fe")
         node.setGenerator = lambda kind, config: doc.fill_calls.append(
             ("setGenerator", node.parentNode() is not None, node.opacity(), kind, config)) or True
         doc.fill_calls.append((node, generator, info, selection))
@@ -103,6 +103,11 @@ def test_fill_deadline_preserves_required_initialization(fill_ops, monkeypatch, 
     assert error.value.code == protocol.TIMEOUT and doc.context.documents.id_for(doc) in error.value.message
     assert doc.activeNode() is anchor and doc.selection() is original
     node, _, info, _ = doc.fill_calls[0]
+    effect = error.value.details
+    expected = ("not_applied" if expire_after == "prepare"
+                else "partial" if position == "bottom" else "applied")
+    assert effect["outcome"] == expected and not effect["last_action_unknown"]
+    assert effect["confirmed_undo_steps"] == int(expire_after == "add")
     if expire_after == "prepare":
         assert "0 confirmed" in error.value.message and len(doc.fill_calls) == 1
         assert doc.rootNode().childNodes() == [anchor] and not doc.calls and not doc.stack.done
@@ -129,12 +134,17 @@ def test_fill_generator_failure_reports_added_layer_and_records_history(fill_ops
         return node
 
     doc.createFillLayer = failing_create
-    with pytest.raises(OpError, match="added"):
+    with pytest.raises(OpError, match="added") as caught:
         ops["fill.create"]({"name": "Color", "color": "#112233"})
     assert len(doc.rootNode().childNodes()) == 1
     assert doc.stack.done == ["Add Layer"]
     assert ops["undo.state"]({})["undo"]["command"] == "Add Layer"
     assert len(doc.context.documents.history.for_document(doc.context.documents.id_for(doc)).undo) == 1
+    d = caught.value.details
+    assert d["outcome"] == "partial" and d["phase"] == "set_generator"
+    assert d["created_uuids"] == [doc.fill_calls[0][0].uniqueId().toString().strip("{}")]
+    assert d["confirmed_undo_steps"] == 1
+    assert d["last_action_unknown"] is isinstance(failure, Exception)
 
 
 @pytest.mark.parametrize("extra", [{"color": "red"}, {"use_selection": 1},

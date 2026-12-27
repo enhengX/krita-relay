@@ -1,6 +1,7 @@
 import json
 import socket
 import pytest
+from krita_relay import envelope
 from krita_relay.contract.wire import protocol
 from krita_relay.ops_client import OpsClient, ClientError
 from socket_bridge import socket_bridge
@@ -25,6 +26,12 @@ def test_actual_client_write_response_lost_is_unknown_and_never_retried(tmp_path
                 client.call('doc.crop',{'x':0,'y':0,'width':1,'height':1})
         assert caught.value.unknown_result is True
         assert caught.value.business_sent is True
+        body = json.loads(json.dumps(envelope.failure("geometry", "+crop", "write", caught.value)))
+        details = body["error"]["details"]
+        assert body["request_id"] == "write" and details["op_id"] == "write:2"
+        assert details["business_sent"] and details["last_action_unknown"]
+        assert details["outcome"] == "unknown" and details["confirmed_undo_steps"] == 0
+        assert details["phase"] == "response" and details["undo_steps_unknown"]
         assert 'unknown' in caught.value.message
         assert 'Observe' in caught.value.message
         assert 'retry' not in caught.value.message
@@ -41,6 +48,8 @@ def test_connection_failure_before_write_not_unknown(tmp_path):
             client.call('filter.create_mask',{})
     assert not caught.value.business_sent
     assert not caught.value.unknown_result
+    assert caught.value.details["outcome"] == "not_applied"
+    assert caught.value.details["phase"] == "connect" and caught.value.details["op_id"] is None
 
 
 def test_hello_eof_before_business_not_unknown(tmp_path):
@@ -49,6 +58,9 @@ def test_hello_eof_before_business_not_unknown(tmp_path):
             with pytest.raises(ClientError) as caught:
                 client.call('filter.create_mask',{})
         assert not caught.value.unknown_result
+        assert not caught.value.business_sent
+        assert caught.value.details["outcome"] == "not_applied"
+        assert caught.value.details["op_id"] is None and not caught.value.details["business_sent"]
         assert [message['op'] for message in calls]==['hello']
 
 
@@ -66,8 +78,10 @@ def test_hello_and_multiple_calls_use_original_deadline(tmp_path):
 def test_hello_protocol_mismatch_prevents_business(tmp_path, version):
     with socket_bridge(tmp_path,lambda request,conn:{'protocol_version':version}) as (discovery,calls):
         with OpsClient('write',protocol.monotonic()+1,discovery=discovery) as client:
-            with pytest.raises(protocol.OpError,match='PROTOCOL_MISMATCH'):
+            with pytest.raises(protocol.OpError,match='PROTOCOL_MISMATCH') as caught:
                 client.call('filter.create_mask',{})
+        assert caught.value.details["outcome"] == "not_applied"
+        assert caught.value.details["op_id"] is None and not caught.value.details["business_sent"]
         assert [message['op'] for message in calls]==['hello']
 
 

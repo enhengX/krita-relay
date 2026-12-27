@@ -59,6 +59,9 @@ class DocumentRegistry:
         for doc_id, doc in open_docs:
             if doc_id == document_id:
                 return doc_id, doc
+        # A previously resolved target must never rebind to another document by name.
+        if protocol.DOCUMENT_ID.fullmatch(document_id):
+            raise OpError(protocol.DOCUMENT_CLOSED, "Original document is no longer open. Check status.")
         named = [(doc_id, doc) for doc_id, doc in open_docs
                  if doc.name() == document_id or doc.fileName() == document_id]
         if len(named) == 1:

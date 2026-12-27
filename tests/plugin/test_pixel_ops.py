@@ -394,3 +394,57 @@ def test_create_from_srgb_converts_before_attachment(tmp_path, depth, code, gray
     result = ops["node.create"]({**params, "convert_from_srgb": True})
     assert result["undo_steps"] == 1 and doc.stack.done == ["Add Layer"]
     assert doc.activeNode().pixels == struct.pack("<4" + code, linear, linear, linear, alpha)
+
+
+@pytest.mark.parametrize("mode", ["missing", "jump", "stale", "throw", "false_success", "reject"])
+def test_source_mask_preserves_first_attachment(tmp_path, monkeypatch, mode):
+    import sys
+    from types import SimpleNamespace
+    from krita_relay_bridge.ops import pixels, undo
+    from .fakes import Selection
+
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=Selection))
+    ops, doc, layer = setup()
+    path = tmp_path / "in.bin"
+    path.write_bytes(RED)
+    if mode == "missing":
+        monkeypatch.setattr(undo, "native_history", lambda app, target: None)
+    if mode == "jump":
+        add = doc.rootNode().addChildNode
+
+        def extra(*args):
+            ok = add(*args)
+            doc.stack.push("User stroke")
+            return ok
+
+        doc.rootNode().addChildNode = extra
+    if mode == "stale":
+        insert = pixels.insert_node
+
+        def stale(*args, **kwargs):
+            insert(*args, **kwargs)
+            raise OpError("STALE_SOURCE", "changed", details={
+                "outcome": "not_applied", "phase": "recheck_source_mask",
+            })
+
+        monkeypatch.setattr(pixels, "insert_node", stale)
+    attempts = []
+
+    def attach(mask, anchor):
+        attempts.append(mask.type())
+        if mode == "throw":
+            raise RuntimeError("private path in host error")
+        return mode == "false_success"
+
+    layer.addChildNode = attach
+    with pytest.raises(OpError) as caught:
+        ops["node.create"]({"type": "maskedcopy", "name": "copy", "above": LAYER_UUID,
+                            "pixels": {**FORMAT, "path": str(path), "x": 5, "y": 6, "width": 1, "height": 1}})
+    d = caught.value.details
+    assert attempts == ([] if mode == "stale" else ["transparencymask"])
+    assert not layer.childNodes() and "private path" not in caught.value.message
+    assert d["outcome"] == "partial" and d["last_action_unknown"] is (mode in ("throw", "false_success"))
+    assert d["created_uuids"] == [doc.activeNode().uniqueId().toString().strip("{}")]
+    assert d["confirmed_undo_steps"] == int(mode not in ("missing", "jump"))
+    assert d["undo_steps_unknown"] is (mode not in ("stale", "reject"))
+    assert d["phase"] == ("recheck_source_mask" if mode == "stale" else "attach_source_mask")

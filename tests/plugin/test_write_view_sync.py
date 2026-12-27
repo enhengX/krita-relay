@@ -69,7 +69,7 @@ def test_native_write_starts_with_rebound_layer_and_tool_canvas(writing_context,
     app.actions["mirrorAllNodesX"] = action
 
     def create_fill(name, generator, config, selection):
-        fill = FakeNode(name, "filllayer")
+        fill = FakeNode(name, "filllayer", uuid="00000000-0000-0000-0000-0000000000fe")
         fill.setGenerator = lambda *args: True
         return fill
 

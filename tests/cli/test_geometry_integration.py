@@ -37,8 +37,13 @@ def test_valid_business_timeout_keeps_detailed_message_full_envelope(runtime_env
     with socket_bridge(protocol.config_dir(), peer) as (_, calls):
         code = app.main(["geometry", "+orient", "--degrees", "3", "--doc", "fixed"])
     output = json.loads(capsys.readouterr().out)
-    output["request_id"] = "<id>"
+    request_id = output["request_id"]
     assert code == 1
-    assert output == {"ok": False, "domain": "geometry", "command": "+orient", "request_id": "<id>",
-                      "error": {"code": "TIMEOUT", "message": detail}}
+    assert output == {"ok": False, "domain": "geometry", "command": "+orient", "request_id": request_id,
+                      "error": {"code": "TIMEOUT", "message": detail, "details": {
+                          "outcome": "unknown", "phase": "response", "document_id": None,
+                          "created_uuids": [], "confirmed_undo_steps": 0, "last_action_unknown": True,
+                          "undo_steps_unknown": True, "op_id": f"{request_id}:2", "business_sent": True,
+                      }}}
+    assert calls[-1]["id"] == f"{request_id}:2"
     assert [call["op"] for call in calls].count("doc.rotate") == 1

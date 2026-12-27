@@ -354,6 +354,10 @@ def test_placement_deadline_distinguishes_confirmed_add_from_unknown_move(monkey
     assert window.activeView() is front_view and not group.collapsed()
     assert doc.activeNode().name() == "New"
     assert list(front_history.undo) == front_tokens and not front_history.unknown_undo
+    effect = error.value.details
+    assert effect["outcome"] == "partial" and effect["confirmed_undo_steps"] == 1
+    assert effect["last_action_unknown"] is (expiry != "before")
+    assert effect["undo_steps_unknown"] is (expiry != "before")
     if expiry == "before":
         assert "1" in error.value.message and "confirmed" in error.value.message
         assert not triggers and [token.expected_command for token in history.undo] == ["Add Layer"]
@@ -413,3 +417,30 @@ def test_native_move_reserves_capacity_for_all_steps_from_cursor(fits,
         assert children[0].uniqueId().toString().strip("{}") == result["uuid"]
         assert children[1:] == nodes
     assert not history.unknown_undo
+
+
+def test_background_bottom_layer_removed_while_restoring_view_cannot_report_success():
+    anchor = FakeNode("Anchor")
+    doc = FakeDocument("target", layers=[anchor], active_node=anchor)
+    app = single_document(doc)
+    front = FakeDocument("front")
+    app.docs.append(front)
+    app.windows()[0].addView(front)
+
+    def events():
+        if app.activeDocument() is front and doc.stack.done == ["Add Layer", "Lower Nodes"]:
+            doc.activeNode().remove()
+
+    ctx = make_context(app, events)
+    target = ctx.documents.id_for(doc)
+    with pytest.raises(OpError) as caught:
+        build_ops(ctx)["annotate.render"]({
+            "document_id": target, "mode": "shape", "name": "New", "position": "bottom",
+            "spec": {"kind": "rect", "rect": {"x": 0, "y": 0, "width": 2, "height": 2}},
+        })
+    assert app.activeDocument() is front and doc.rootNode().childNodes() == [anchor]
+    assert doc.stack.done == ["Add Layer", "Lower Nodes", "Remove Layer"]
+    effect = caught.value.details
+    assert effect["phase"] == "recheck_attachments" and effect["outcome"] == "partial"
+    assert effect["confirmed_undo_steps"] == 2 and effect["undo_steps_unknown"]
+    assert not ctx.documents.history.for_document(target).undo

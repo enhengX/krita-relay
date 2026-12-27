@@ -1,4 +1,4 @@
-"""Synchronous Bridge client. Each business request owns its connection."""
+"""Synchronous Bridge client. A command or batch shares one connection and deadline."""
 from __future__ import annotations
 
 import json
@@ -19,6 +19,21 @@ def unknown_edit_hint(document_id):
     return UNKNOWN_HINT
 
 
+def successful_write(response, op_id):
+    """Keep the Bridge's verified lower bound separate from the public undo count."""
+    result = response["result"]
+    count = response.get("confirmed_undo_steps")
+    limit = result.get("undo_steps", 0)
+    valid = type(count) is int and type(limit) is int and 0 <= count <= limit <= 50
+    details = protocol.write_details({
+        "phase": "finish", "outcome": "applied", "document_id": result.get("document_id"),
+        "created_uuids": [result[key] for key in ("uuid", "source_mask") if result.get(key)],
+        "confirmed_undo_steps": count if valid else 0,
+        "undo_steps_unknown": not valid or response.get("undo_steps_unknown") is not False,
+    })
+    return dict(details, op_id=op_id, business_sent=True)
+
+
 class ClientError(protocol.OpError):
     def __init__(self, code, message, *, business_sent=False, unknown_result=False):
         super().__init__(code, message)
@@ -32,6 +47,7 @@ class OpsClient:
         self.discovery = discovery or protocol.discovery_path()
         self.socket = None
         self.plugin_info = None
+        self.last_write = None
         self._buffer = bytearray()
         self._sequence = 0
 
@@ -47,9 +63,26 @@ class OpsClient:
             self.socket = None
 
     def call(self, op, params=None):
-        self._connect()
         params = params or {}
-        return self._roundtrip(op, params)
+        op_id = None
+        try:
+            self._connect()
+            # A failed hello may have sent bytes without ever starting the requested edit.
+            op_id = f"{self.request_id}:{self._sequence + 1}"
+            return self._roundtrip(op, params)
+        except protocol.OpError as exc:
+            if op not in protocol.WRITE_OPS:
+                raise
+            sent = op_id is not None and getattr(exc, "business_sent", False)
+            if isinstance(exc, ClientError):
+                exc.business_sent = sent
+                exc.unknown_result = sent and exc.unknown_result
+            phase = "connect" if op_id is None else ("response" if sent else "send")
+            exc.details = protocol.write_details(
+                exc.details if sent else None, fallback="unknown" if sent else "not_applied",
+                phase=phase, document_id=params.get("document_id"))
+            exc.details.update(op_id=op_id, business_sent=sent)
+            raise
 
     def _connect(self):
         if self.socket is not None:
@@ -83,7 +116,10 @@ class OpsClient:
         started_send = False
         try:
             self.socket.settimeout(protocol.remaining(self.deadline_mono))
-            payload = protocol.encode(protocol.request(req_id, op, params, self.deadline_mono))
+            message = protocol.request(req_id, op, params, self.deadline_mono)
+            if is_write:
+                message["with_write_evidence"] = True
+            payload = protocol.encode(message)
             started_send = True
             self.socket.sendall(payload)
             while True:
@@ -106,13 +142,20 @@ class OpsClient:
                 raise ClientError(protocol.TIMEOUT, unknown_hint, business_sent=True,
                                   unknown_result=True) from None
             raise
-        except (OSError, ValueError, EOFError):
+        except (OSError, ValueError, EOFError, RecursionError):
             self.close()
             raise ClientError(protocol.KRITA_NOT_CONNECTED,
                               unknown_hint if is_write and started_send else NOT_CONNECTED_HINT,
                               business_sent=started_send, unknown_result=is_write and started_send) from None
         if valid_error:
-            raise protocol.OpError(response["error"]["code"], response["error"]["message"])
+            remote = response["error"]
+            raw = remote.get("details")
+            error = protocol.OpError(remote["code"], remote["message"],
+                                     details=protocol.write_details(raw) if raw is not None else None)
+            error.business_sent = started_send
+            raise error
+        if is_write:
+            self.last_write = successful_write(response, req_id)
         return response["result"]
 
     def _read_response(self):

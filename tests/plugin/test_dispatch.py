@@ -124,3 +124,46 @@ def test_business_request_requires_successful_hello():
                  Connection(lambda: True))
     assert calls == []
     assert replies[0]["error"]["code"] == protocol.PROTOCOL_MISMATCH
+
+
+def test_write_error_details_and_queue_expiry():
+    def fail(params, *, deadline_mono):
+        raise OpError("STALE_SOURCE", "changed", details={
+            "outcome": "not_applied", "phase": "check_source", "path": "/secret",
+            "pixels": b"private", "op_id": "spoof",
+        })
+
+    q = RequestQueue(Dispatcher({"node.create": fail}), clock=lambda: 5)
+    replies = []
+    for limit in (10, 4):
+        q.submit(line("r:2", "node.create", deadline=limit),
+                 lambda raw: replies.append(protocol.decode(raw)["error"]))
+    assert [e["code"] for e in replies] == ["STALE_SOURCE", "TIMEOUT"]
+    for error, phase in zip(replies, ["check_source", "queue"]):
+        assert error["details"] == {
+            "phase": phase, "outcome": "not_applied", "document_id": None,
+            "created_uuids": [], "confirmed_undo_steps": 0,
+            "last_action_unknown": False, "undo_steps_unknown": False,
+        }
+
+
+def test_internal_write_error_is_opaque():
+    def fail(params, *, deadline_mono):
+        raise RuntimeError("/private/user.kra")
+
+    reply = Dispatcher({"node.create": fail}).handle({"op": "node.create"})
+    assert "private" not in str(reply)
+    assert reply["error"]["details"]["outcome"] == "unknown"
+    assert protocol.failure(1, "E", "m")["error"] == {"code": "E", "message": "m"}
+
+
+@pytest.mark.parametrize("invalid", [
+    {"created_uuids": ["private.kra"]},
+    {"created_uuids": ["10000000-1234-5678-abcd-000000000000"] * 3},
+    {"confirmed_undo_steps": True}, {"confirmed_undo_steps": -1}, {"confirmed_undo_steps": 51},
+    {"outcome": "not_applied", "confirmed_undo_steps": 1},
+    {"outcome": "unknown", "last_action_unknown": False},
+])
+def test_untrusted_evidence_cannot_claim_an_edit(invalid):
+    raw = {"outcome": "applied", "phase": "/private/path", "document_id": "private.kra", **invalid}
+    assert protocol.write_details(raw) == protocol.write_details(None)

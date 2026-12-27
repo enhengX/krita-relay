@@ -160,7 +160,7 @@ def restore_active_node(doc, previous):
         doc.setActiveNode(previous)
 
 
-def _lower_to_bottom(ctx, doc_id, doc, node, parent, anchor, deadline, capacity_floor):
+def _lower_to_bottom(ctx, doc_id, doc, node, parent, anchor, deadline, capacity_floor, *, before_trigger=None):
     from .undo import confirm_move
 
     app = ctx.app()
@@ -182,7 +182,8 @@ def _lower_to_bottom(ctx, doc_id, doc, node, parent, anchor, deadline, capacity_
         def position_matches():
             return at_index(node, parent, 0) and at_index(anchor, parent, 1)
 
-        command = confirm_move(ctx, doc_id, doc, action, deadline, position_matches, capacity_floor)
+        command = confirm_move(ctx, doc_id, doc, action, deadline, position_matches, capacity_floor,
+                               before_trigger=before_trigger)
         return {"document_id": doc_id, "undo_steps": 2, "undo_command": command,
                 "width": doc.width(), "height": doc.height(), "uuid": node_uuid(node), "name": node.name()}
     finally:
@@ -191,7 +192,8 @@ def _lower_to_bottom(ctx, doc_id, doc, node, parent, anchor, deadline, capacity_
 
 
 def insert_node(ctx, doc_id, doc, placement, make_node, *, deadline_mono=None,
-                restore_active=False, after_add=None, **extra):
+                restore_active=False, after_add=None, effect=None, expected_type="paintlayer", **extra):
+    from .outcomes import WriteEffect, attachment_before, recheck_layer, verify_attachment
     from .undo import (check_deadline, document_in_front, move_baseline, move_deadline,
                        require_single_view, sync_active_view)
 
@@ -202,42 +204,49 @@ def insert_node(ctx, doc_id, doc, placement, make_node, *, deadline_mono=None,
         node = make_node(parent)
         if node is None:
             raise OpError(protocol.OPERATION_FAILED, "Krita could not create the layer")
+        snapshot = attachment_before(ctx, doc, parent, node, anchor, expected_type)
         check_deadline(deadline_mono, doc_id, 0)
-        if not parent.addChildNode(node, anchor):
-            raise OpError(protocol.OPERATION_FAILED, f"could not add {node.name()!r} to the layer tree")
-        if needs_lower:
-            added = at_index(anchor, parent, 0) and at_index(node, parent, 1)
-        else:
-            added = any(node_uuid(child) == node_uuid(node) for child in parent.childNodes())
-        if not added:
-            raise OpError(protocol.OPERATION_FAILED, f"could not confirm where {node.name()!r} was added; inspect the layer tree")
-        step = write_result(ctx, doc_id, doc, 1, uuid=node_uuid(node), name=node.name(), **extra)
-        # A fill layer still needs its generator even if the add exhausted the budget.
+        effect.begin("attach_layer")
+        accepted = parent.addChildNode(node, anchor)
+        step = write_result(ctx, doc_id, doc, 1, uuid=snapshot.node_id, name=node.name(),
+                            verify=lambda: verify_attachment(ctx, doc, effect, snapshot, accepted),
+                            **extra)
+        effect.phase = "initialize_layer"
+        # Once attached, a fill layer still needs its generator even after expiry.
         if after_add is not None:
             after_add(node)
-        check_deadline(deadline_mono, doc_id, 1)
+        effect.applied = not (needs_lower or effect.needs_mask)
+        effect.phase = "finish_layer"
+        check_deadline(deadline_mono, doc_id, effect.steps)
         return node, step
 
-    if not needs_lower:
-        sync_active_view(app)
-        return add()[1]
+    with (WriteEffect(doc_id) if effect is None else contextlib.nullcontext(effect)) as effect:
+        if not needs_lower:
+            sync_active_view(app)
+            return effect.success(add()[1])
 
-    require_single_view(app, doc)
-    deadline = move_deadline(deadline_mono)
-    with document_in_front(app, doc, ctx.process_events, sync_current=True):
-        _, capacity_floor = move_baseline(ctx, doc_id, doc, deadline, 1, preceding_writes=1)
-        selection = selected_nodes(app, doc)
-        previous = selection[0] if len(selection) == 1 else doc.activeNode()
-        try:
-            node, _ = add()
-            result = _lower_to_bottom(ctx, doc_id, doc, node, parent, anchor, deadline, capacity_floor)
-            return {**result, **extra}
-        finally:
-            if restore_active:
-                restore_active_node(doc, previous)
+        require_single_view(app, doc)
+        deadline = move_deadline(deadline_mono)
+        with document_in_front(app, doc, ctx.process_events, sync_current=True):
+            _, capacity_floor = move_baseline(ctx, doc_id, doc, deadline, 1, preceding_writes=1)
+            selection = selected_nodes(app, doc)
+            previous = selection[0] if len(selection) == 1 else doc.activeNode()
+            try:
+                node, _ = add()
+                effect.phase = "lower_layer"
+                result = _lower_to_bottom(ctx, doc_id, doc, node, parent, anchor, deadline, capacity_floor,
+                                          before_trigger=lambda: effect.begin("lower_layer"))
+                effect.pending = False
+                effect.steps += 1
+            finally:
+                if restore_active:
+                    restore_active_node(doc, previous)
+        recheck_layer(ctx, doc, effect, lowered=True)
+        effect.applied = True
+        return effect.success({**result, **extra})
 
 
-def write_result(ctx, doc_id: str, doc, steps: int, *, edited=True, **extra) -> dict:
+def write_result(ctx, doc_id: str, doc, steps: int, *, edited=True, verify=None, **extra) -> dict:
     """Wait for Krita completion and report undo step count, top command name, and canvas size."""
     from .undo import document_in_front, native_history, safe_fingerprint, top_command
 
@@ -257,6 +266,13 @@ def write_result(ctx, doc_id: str, doc, steps: int, *, edited=True, **extra) -> 
             native = None
             log.debug("top_command lookup failed for %s", doc_id, exc_info=True)
             result["undo_command"], result["undo_note"] = None, str(exc)
+        # Restoring the previous view may pump more events and change the tree.
+        if verify is not None:
+            native = verify()
+            if native is None:
+                ctx.documents.history.for_document(doc_id).mark_unknown()
+                return {**result, "width": doc.width(), "height": doc.height(), **extra}
+            result["undo_command"] = native[1]
         fingerprint = safe_fingerprint(doc)
         for _ in range(steps):
             ctx.documents.history.record_write(doc_id, result["undo_command"], fingerprint)

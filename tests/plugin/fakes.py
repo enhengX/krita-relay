@@ -52,6 +52,7 @@ class FakeNode:
         self._children, self._bounds = list(children), bounds
         self._locked, self._color = locked, color
         self._opacity, self._visible, self._blending = 255, True, "normal"
+        self._inherit_alpha = False
         self._parent, self._doc = None, None
         for child in self._children:
             child._parent = self
@@ -80,6 +81,9 @@ class FakeNode:
 
     def blendingMode(self):
         return self._blending
+
+    def inheritAlpha(self):
+        return self._inherit_alpha
 
     def locked(self):
         return self._locked
@@ -217,6 +221,7 @@ class FakeDocument:
         self._root = FakeNode("root", "grouplayer", uuid="root", children=layers, bounds=(0, 0, width, height), color=color)
         self._selection, self._active_node = selection, active_node
         self._color, self.stack = color, stack
+        self._frame = 0
         self.render_calls = []
         self.calls = []  # recorded write ops, e.g. ("crop", 0, 0, 10, 10)
         self.wait_calls = 0
@@ -248,6 +253,9 @@ class FakeDocument:
 
     def setModified(self, value):
         self._modified = value
+
+    def currentTime(self):
+        return self._frame
 
     def width(self):
         return self._w

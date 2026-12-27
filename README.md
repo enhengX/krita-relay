@@ -92,6 +92,10 @@ An agent created these examples from synthetic images using `krita-relay` in Kri
 
 Run `krita-relay schema` to list commands or `krita-relay schema adjust +recolor` to inspect one. See [colors and photos](skills/krita-relay/references/color.md), [geometry and layers](skills/krita-relay/references/geometry.md), [annotations and covers](skills/krita-relay/references/annotate.md) and [batches and undo](skills/krita-relay/SKILL.md#batch-and-recover) for examples.
 
+If a write fails, inspect `error.details` or, for a batch, `error.details.failed_effect`. Check `outcome`, `phase`, `op_id`, `document_id`, `created_uuids` and `last_action_unknown`. Sending a request does not guarantee delivery. For `partial`, `applied` or `unknown`, check the document and history before acting. Created UUIDs identify objects observed during the edit. Recheck their placement after `recheck_attachments`. An `applied` edit followed by a `cleanup` error has already taken effect.
+
+Batch `completed`, `results` and `undo_steps` cover completed steps only. `confirmed_undo_steps` is a lower bound across the batch, including the failed step. If `undo_steps_unknown` is true, the total is uncertain. Never replay a write or undo automatically.
+
 <details>
 <summary>Show editing commands</summary>
 

@@ -5,11 +5,13 @@ import getpass
 import json
 import math
 import os
+import re
 import sys
 import time
 from pathlib import Path
 
 PROTOCOL_VERSION = 1
+DOCUMENT_ID = re.compile(r"doc-[0-9a-f]{32}-[0-9]+")
 # Windows Python <3.13 used GetTickCount64 for monotonic(), while newer
 # versions use QPC. Both endpoints must use the same clock for wire deadlines.
 monotonic = time.perf_counter if sys.platform == "win32" else time.monotonic
@@ -33,9 +35,37 @@ TIMEOUT = "TIMEOUT"
 
 
 class OpError(Exception):
-    def __init__(self, code: str, message: str):
-        self.code, self.message = code, message
+    def __init__(self, code: str, message: str, *, details: dict | None = None):
+        self.code, self.message, self.details = code, message, details
         super().__init__(f"{code}: {message}")
+
+
+def write_details(raw, *, fallback="unknown", phase="execute", document_id=None) -> dict:
+    """Filter remote write evidence and default to uncertainty on malformed data."""
+    d = raw if isinstance(raw, dict) else {}
+    outcome = d.get("outcome")
+    ids = d.get("created_uuids", [])
+    steps = d.get("confirmed_undo_steps", 0)
+    pending = d.get("last_action_unknown", outcome == "unknown")
+    unavailable = d.get("undo_steps_unknown", outcome == "unknown")
+    if (outcome not in ("not_applied", "partial", "applied", "unknown")
+            or not isinstance(ids, list) or len(ids) > 2
+            or not all(isinstance(v, str) and re.fullmatch(
+                r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", v) for v in ids)
+            or type(steps) is not int or not 0 <= steps <= 50
+            or type(pending) is not bool or type(unavailable) is not bool
+            or (outcome == "not_applied" and (ids or steps or pending))
+            or (outcome == "unknown" and not pending)):
+        outcome, ids, steps = fallback, [], 0
+        pending = unavailable = fallback == "unknown"
+    label = d.get("phase")
+    if isinstance(label, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,47}", label):
+        phase = label
+    doc = next((v for v in (d.get("document_id"), document_id)
+                if isinstance(v, str) and DOCUMENT_ID.fullmatch(v)), None)
+    return dict(outcome=outcome, phase=phase, document_id=doc, created_uuids=list(ids),
+                confirmed_undo_steps=steps, last_action_unknown=pending,
+                undo_steps_unknown=unavailable)
 
 
 def _expand_path(raw) -> Path:
@@ -89,8 +119,11 @@ def success(req_id, result: dict) -> dict:
     return {"id": req_id, "ok": True, "result": result}
 
 
-def failure(req_id, code: str, message: str) -> dict:
-    return {"id": req_id, "ok": False, "error": {"code": code, "message": message}}
+def failure(req_id, code: str, message: str, *, details: dict | None = None) -> dict:
+    error = {"code": code, "message": message}
+    if details is not None:
+        error["details"] = write_details(details)
+    return {"id": req_id, "ok": False, "error": error}
 
 
 def encode(message: dict) -> bytes:

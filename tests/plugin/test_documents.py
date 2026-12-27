@@ -53,6 +53,10 @@ def test_document_id_takes_precedence_over_another_documents_name():
     first_id, _ = registry.resolve(None)
     app.docs.append(FakeDocument(first_id))
     assert registry.resolve(first_id) == (first_id, first)
+    app.docs.remove(first)
+    with pytest.raises(OpError) as error:
+        registry.resolve(first_id)
+    assert error.value.code == protocol.DOCUMENT_CLOSED
 
 
 def test_closed_document_releases_history():

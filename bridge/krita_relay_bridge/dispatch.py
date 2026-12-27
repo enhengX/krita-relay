@@ -10,6 +10,7 @@ from . import protocol
 from .protocol import OpError
 
 log = logging.getLogger("krita_relay_bridge")
+REJECTED = {"outcome": "not_applied", "phase": "queue"}
 Op = Callable[[dict], dict]
 DEADLINE_OPS = frozenset({"node.create", "fill.create", "annotate.render", "doc.export",
                          "undo.undo", "undo.redo"})
@@ -24,20 +25,27 @@ class Dispatcher:
         params = message.get("params", {})
         if not isinstance(op, str) or not isinstance(params, dict):
             return protocol.failure(req_id, protocol.INVALID_PARAMS,
-                                    "request needs a string 'op' and an object 'params'")
+                                    "request needs a string 'op' and an object 'params'",
+                                    details={"outcome": "not_applied", "phase": "dispatch"})
         handler = self._ops.get(op)
         if handler is None:
-            return protocol.failure(req_id, protocol.UNSUPPORTED_OPERATION, f"unknown op: {op}")
+            return protocol.failure(req_id, protocol.UNSUPPORTED_OPERATION, f"unknown op: {op}",
+                                    details={"outcome": "not_applied", "phase": "dispatch"})
         try:
             result = (handler(params, deadline_mono=deadline_mono) if op in DEADLINE_OPS
                       else handler(params))
-            return protocol.success(req_id, result)
+            reply = protocol.success(req_id, result)
+            if message.get("with_write_evidence") is True and hasattr(result, "confirmed_undo_steps"):
+                reply.update(confirmed_undo_steps=result.confirmed_undo_steps,
+                             undo_steps_unknown=result.undo_steps_unknown)
+            return reply
         except OpError as error:
-            return protocol.failure(req_id, error.code, error.message)
-        except Exception as error:
-            log.exception("op %s failed", op)
+            return protocol.failure(req_id, error.code, error.message, details=error.details)
+        except Exception:
+            log.error("Bridge handler failed")
+            details = protocol.write_details(None) if op in protocol.WRITE_OPS else None
             return protocol.failure(req_id, protocol.OPERATION_FAILED,
-                                    f"{type(error).__name__}: {error}")
+                                    "Bridge operation failed", details=details)
 
 
 @dataclass
@@ -75,11 +83,11 @@ class RequestQueue:
             deadline = protocol.validate_deadline(message.get("deadline_mono"))
         except (ValueError, RecursionError, OpError) as error:
             self._deliver(reply, protocol.failure(req_id, protocol.INVALID_PARAMS,
-                                                 f"malformed request: {error}"))
+                                                 f"malformed request: {error}", details=REJECTED))
             return
         if len(self._pending) >= self._limit:
             self._deliver(reply, protocol.failure(req_id, protocol.BUSY,
-                                                 "queue_full: request has not executed"))
+                                                 "queue_full: request has not executed", details=REJECTED))
             return
         self._pending.append(QueueItem(req_id, conn, deadline, message, reply))
         if self._draining:
@@ -96,11 +104,11 @@ class RequestQueue:
                     continue
                 if item.deadline <= self._clock():
                     response = protocol.failure(item.request_id, protocol.TIMEOUT,
-                                                "The request expired before execution")
+                                                "The request expired before execution", details=REJECTED)
                 elif (item.conn is not None and not item.conn.handshaken
                       and item.payload.get("op") != "hello"):
                     response = protocol.failure(item.request_id, protocol.PROTOCOL_MISMATCH,
-                                                "hello is required before a business request")
+                                                "hello is required before a business request", details=REJECTED)
                 else:
                     response = self._dispatcher.handle(item.payload, deadline_mono=item.deadline)
                     if (item.conn is not None and item.payload.get("op") == "hello"
@@ -114,10 +122,10 @@ class RequestQueue:
     def _deliver(reply: Callable[[bytes], None], response: dict) -> None:
         try:
             data = protocol.encode(response)
-        except (ValueError, TypeError, RecursionError) as error:
+        except (ValueError, TypeError, RecursionError):
             data = protocol.encode(protocol.failure(
                 response.get("id"), protocol.OPERATION_FAILED,
-                f"operation returned a result that is not JSON-serializable: {error}"))
+                "Bridge could not encode the response"))
         try:
             reply(data)
         except Exception:

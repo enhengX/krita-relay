@@ -1,0 +1,227 @@
+"""P0-3 contracts for native recolor patches and export decisions within one batch."""
+import json
+import struct
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from krita_relay import app, kernel
+from krita_relay_bridge import protocol
+from krita_relay_bridge.dispatch import OpError
+from krita_relay_bridge.ops import pixels
+
+from .fakes import SRGB, FakeDocument, FakeInfoObject, FakeNode, FakeSelection, Selection, make_ops, single_document
+from .test_cli_bridge_integration import _LocalOpsClient
+
+
+class _RecolorUnavailable(AssertionError):
+    """The current Bridge cannot validate a recolor_patch yet."""
+
+
+class _UncheckedExport(AssertionError):
+    """A risky batch actually overwrote the destination."""
+
+
+class _UnnecessaryWrite(AssertionError):
+    """A no-op sent a write and created history."""
+
+
+class _WriteBeforeHandshake(AssertionError):
+    """A preceding edit ran despite the missing local recolor capability."""
+
+
+@pytest.fixture
+def exchange(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=Selection, InfoObject=FakeInfoObject))
+    monkeypatch.setenv("KRITA_RELAY_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("KRITA_RELAY_CACHE_DIR", str(tmp_path / "cache"))
+    folder = tmp_path / "cache" / "pixels" / "req-recolor"
+    folder.mkdir(parents=True, mode=0o700)
+    return folder
+
+
+def _patch_request(folder, depth, fault=None):
+    pack = struct.Struct("<4B" if depth == "U8" else "<4H").pack
+    maximum = 255 if depth == "U8" else 65535
+    alpha = maximum - 1
+    red, green = pack(0, 0, maximum, maximum), pack(0, maximum, 0, maximum)
+    original = pack(1, 0, 0, alpha)
+    color = ("RGBA", depth, SRGB[2])
+    source = FakeNode("Photo", bounds=(-4, -3, 5, 3), color=color, pixels=red * 6 + original * 2 + red * 7)
+    source.layerStyleToAsl = lambda: ""
+    selection = FakeSelection(-4, -3, 5, 3)
+    selection.mask = bytes([255] * 6 + [128, 0] + [255] * 7)
+    doc = FakeDocument(layers=[source], active_node=source, selection=selection, color=color)
+    ops = make_ops(single_document(doc), confine_cache_paths=True)
+    uid = source.uniqueId().toString().strip("{}")
+    meta = ops["node.read_pixels"]({
+        "layer": uid, "out_path": str(folder / "source.bin"), "selection_path": str(folder / "selection.bin"),
+        "guard_source": True, "crop_to_selection": True,
+    })
+    assert (folder / "source.bin").read_bytes() == source.pixels
+    assert (folder / "selection.bin").read_bytes() == selection.mask
+    features = ops["hello"]({"protocol_version": protocol.PROTOCOL_VERSION}).get("features", [])
+    if "local_recolor_v1" not in features:
+        raise _RecolorUnavailable("Bridge does not advertise local_recolor_v1")
+    create = ops["node.create_patch"]
+    assert meta["source_guard"]["region"] == [-4, -3, 5, 3]
+    # The first pixel changes by one native unit. A joint shift lands on the
+    # identical neighbor whose selection weight is zero. Keep both files aligned.
+    bounds = dict(x=-2 if fault == "hole" else -3, y=-2, width=3, height=2)
+    first = {"opaque": pack(0, 0, 0, maximum), "alpha": pack(0, 0, 0, alpha - 1),
+             "unchanged": original}.get(fault, pack(0, 0, 0, alpha))
+    patch = first + bytes(len(first) * 4) + green
+    if fault == "empty":
+        patch = bytes(len(patch))
+    path = folder / "patch.bin"
+    path.write_bytes(patch)
+    fmt = {key: meta[key] for key in ("color_model", "color_depth", "channel_order", "color_profile", "bytes_per_pixel")}
+    request = dict(document_id=meta["document_id"], above=uid, source_guard=meta["source_guard"],
+                   type="recolor_patch", name="Patch", pixels={**fmt, **bounds, "path": str(path)})
+    if fault not in ("empty", "opaque"):
+        mask = folder / "hide.bin"
+        mask.write_bytes(bytes([255, 0, 0, 0, 0, 0]))
+        request["hide_mask"] = {**bounds, "path": str(mask)}
+    return doc, source, create, request, patch
+
+
+@pytest.mark.xfail(strict=True, raises=_RecolorUnavailable, reason="P0-3 requires guarded native recolor patches")
+@pytest.mark.parametrize("depth", ["U8", "U16"])
+@pytest.mark.parametrize("fault", ["hole", "opaque", "alpha", "unchanged", "empty"])
+def test_recolor_patch_rejects_inconsistent_source_pixels(exchange, depth, fault):
+    doc, source, create, request, _ = _patch_request(exchange, depth, fault)
+    with pytest.raises(OpError, match="Recolor patch") as caught:
+        create(request)
+    assert caught.value.code == protocol.INVALID_PARAMS
+    assert caught.value.details["outcome"] == "not_applied"
+    assert source.projection_reads == 2
+    assert not doc.stack.done and not source.childNodes() and doc.rootNode().childNodes() == [source]
+
+
+@pytest.mark.xfail(strict=True, raises=_RecolorUnavailable, reason="P0-3 requires sparse recolor subregions")
+@pytest.mark.parametrize("depth", ["U8", "U16"])
+def test_recolor_patch_accepts_negative_native_subregion(exchange, depth):
+    doc, source, create, request, patch = _patch_request(exchange, depth)
+    result = create(request)
+    assert doc.activeNode().pixels == patch
+    assert not result["composite_check_required"] and result["composite_risks"] == []
+    mask, = source.childNodes()
+    assert bytes(mask.pixelData(-4, -3, 5, 3)) == bytes([255] * 6 + [0] + [255] * 8)
+    assert source.projection_reads == 3 and len(doc.stack.done) == result["undo_steps"] == 2
+
+
+@pytest.mark.xfail(strict=True, raises=_RecolorUnavailable, reason="P0-3 requires a guarded second attachment")
+def test_recolor_patch_stops_when_source_starts_inheriting_alpha(exchange, monkeypatch):
+    doc, source, create, request, _ = _patch_request(exchange, "U16")
+    insert = pixels.insert_node
+
+    def toggle_inheritance(*args, **kwargs):
+        result = insert(*args, **kwargs)
+        source._inherit_alpha = True
+        return result
+
+    monkeypatch.setattr(pixels, "insert_node", toggle_inheritance)
+    with pytest.raises(OpError) as caught:
+        create(request)
+    assert caught.value.code == protocol.STALE_SOURCE
+    details = caught.value.details
+    assert details["outcome"] == "partial" and details["phase"] == "recheck_source_mask"
+    assert details["created_uuids"] == [doc.activeNode().uniqueId().toString().strip("{}")]
+    assert not source.childNodes() and len(doc.stack.done) == 1
+
+
+def _export_batch(tmp_path, monkeypatch, capsys, *, styled, unchanged=False):
+    layer = FakeNode("Photo", bounds=(0, 0, 1, 1), pixels=bytes([0, 0, 255, 255]))
+    layer.layerStyleToAsl = lambda: "<style/>" if styled else ""
+    doc = FakeDocument(layers=[layer], active_node=layer)
+    dest = tmp_path / "existing.png"
+    dest.write_bytes(b"old")
+    doc.batchmode = lambda: doc._batch
+    doc.setBatchmode = lambda flag: setattr(doc, "_batch", flag)
+
+    def export(path, info):
+        assert path == str(dest)
+        dest.write_bytes(b"new")
+        return True
+
+    doc.exportImage = export
+    client = _LocalOpsClient(make_ops(single_document(doc), confine_cache_paths=True))
+    original, calls = client.call, []
+
+    def track(op, params=None):
+        calls.append(op)
+        return original(op, params)
+
+    monkeypatch.setattr(client, "call", track)
+    monkeypatch.setattr(kernel, "OpsClient", client)
+    steps = [
+        dict(domain="adjust", command="+replace-color", layer="Photo",
+             params=dict(source_color="#FF0000", target_color="#FF0000" if unchanged else "#00FF00")),
+        dict(domain="canvas", command="+analyze", layer="Photo"),
+        dict(domain="file", command="+export", params=dict(path=str(dest), overwrite=True)),
+    ]
+    code = app.main(["batch", "--steps", json.dumps(steps)])
+    return code, json.loads(capsys.readouterr().out), calls, dest.read_bytes(), doc
+
+
+@pytest.mark.usefixtures("exchange")
+@pytest.mark.xfail(strict=True, raises=_UncheckedExport, reason="P0-3 must stop export pending a composite check")
+def test_batch_blocks_risky_export_after_analysis(tmp_path, monkeypatch, capsys):
+    code, reply, calls, data, doc = _export_batch(tmp_path, monkeypatch, capsys, styled=True)
+    if code == 0 and "doc.export" in calls and data == b"new":
+        raise _UncheckedExport("Styled edit was exported before review")
+    assert "doc.export" not in calls and data == b"old"
+    assert code == 1 and reply["error"]["code"] == protocol.OPERATION_FAILED
+    details = reply["error"]["details"]
+    assert details["failed_step"] == 3 and details["completed"] == 2
+    edit, analysis = details["results"]
+    assert edit["composite_check_required"] and "style" in edit["composite_risks"]
+    assert analysis["visible_pixels"] == 1
+    assert details["confirmed_undo_steps"] == details["undo_steps"] == len(doc.stack.done) == 1
+    failed = details["failed_effect"]
+    assert failed["phase"] == "check_composite" and failed["outcome"] == "not_applied"
+    assert not failed["business_sent"] and failed["op_id"] is None and failed["confirmed_undo_steps"] == 0
+
+
+@pytest.mark.usefixtures("exchange")
+def test_batch_allows_export_after_safe_edit(tmp_path, monkeypatch, capsys):
+    code, reply, calls, data, doc = _export_batch(tmp_path, monkeypatch, capsys, styled=False)
+    assert code == 0 and reply["result"]["completed"] == 3
+    assert calls.count("doc.export") == 1 and data == b"new" and len(doc.stack.done) == 1
+
+
+@pytest.mark.usefixtures("exchange")
+@pytest.mark.xfail(strict=True, raises=_UnnecessaryWrite, reason="P0-3 must skip a native no-op")
+def test_batch_allows_export_after_no_change_on_styled_layer(tmp_path, monkeypatch, capsys):
+    code, reply, calls, data, doc = _export_batch(tmp_path, monkeypatch, capsys, styled=True, unchanged=True)
+    assert code == 0 and reply["result"]["completed"] == 3
+    assert calls.count("doc.export") == 1 and data == b"new"
+    if doc.stack.done == ["Add Layer"] and {"node.create", "node.create_patch"}.intersection(calls):
+        raise _UnnecessaryWrite("Replacing a color with itself created a layer")
+    assert not doc.stack.done and not {"node.create", "node.create_patch"}.intersection(calls)
+    assert reply["result"]["results"][0]["changed_pixels"] == 0
+
+
+@pytest.mark.usefixtures("exchange")
+@pytest.mark.xfail(strict=True, raises=_WriteBeforeHandshake, reason="P0-3 must preflight both recolor features")
+def test_batch_requires_local_recolor_support_before_any_edit(monkeypatch, capsys):
+    layer = FakeNode("Photo", bounds=(0, 0, 1, 1), pixels=bytes([0, 0, 255, 255]))
+    doc = FakeDocument(layers=[layer], active_node=layer)
+    client = _LocalOpsClient(make_ops(single_document(doc), confine_cache_paths=True))
+    client.plugin_info = {"features": ["source_guard_v1"]}
+    monkeypatch.setattr(kernel, "OpsClient", client)
+    steps = [
+        dict(domain="adjust", command="+enhance", layer="Photo"),
+        dict(domain="adjust", command="+recolor", layer="Photo",
+             params=dict(source_color="#FF0000", target_color="#00FF00")),
+    ]
+    code = app.main(["batch", "--steps", json.dumps(steps)])
+    reply = json.loads(capsys.readouterr().out)
+    if doc.stack.done and layer.projection_reads:
+        raise _WriteBeforeHandshake("The first layer was added before checking the second step")
+    assert code == 1 and reply["error"]["code"] == protocol.PROTOCOL_MISMATCH
+    details = reply["error"]["details"]
+    assert details["failed_step"] == 2 and details["completed"] == 0 and details["results"] == []
+    assert details["failed_effect"]["outcome"] == "not_applied" and not details["failed_effect"]["business_sent"]
+    assert not doc.stack.done and not layer.projection_reads and doc.rootNode().childNodes() == [layer]

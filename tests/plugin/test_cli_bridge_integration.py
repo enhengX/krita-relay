@@ -7,6 +7,7 @@ import pytest
 
 from krita_relay import app, kernel
 from krita_relay.contract.wire import protocol
+from krita_relay.ops_client import successful_write
 from krita_relay_bridge.dispatch import Dispatcher
 from krita_relay_bridge.ops import build_ops
 from krita_relay_bridge.ops.common import write_result
@@ -18,7 +19,8 @@ class _LocalOpsClient:
     def __init__(self, ops):
         self._dispatcher = Dispatcher(ops)
 
-    def __call__(self, *args, **kwargs):
+    def __call__(self, request_id, deadline_mono):
+        self.request_id, self.sequence, self.last_write = request_id, 1, None
         return self
 
     def __enter__(self):
@@ -28,9 +30,19 @@ class _LocalOpsClient:
         pass
 
     def call(self, op, params=None):
-        reply = self._dispatcher.handle({"op": op, "params": params or {}})
+        self.sequence += 1
+        op_id = f"{self.request_id}:{self.sequence}"
+        write = op in protocol.WRITE_OPS
+        reply = self._dispatcher.handle({"id": op_id, "op": op, "params": params or {},
+                                         "with_write_evidence": write})
+        reply = protocol.decode(protocol.encode(reply))
         if not reply["ok"]:
-            raise protocol.OpError(**reply["error"])
+            exc = protocol.OpError(**reply["error"])
+            if write:
+                exc.details = dict(protocol.write_details(exc.details), op_id=op_id, business_sent=True)
+            raise exc
+        if write:
+            self.last_write = successful_write(reply, op_id)
         return reply["result"]
 
 
@@ -150,6 +162,41 @@ def test_replace_color_respects_soft_selection_and_transparency(edit_document):
     assert layer.childNodes()[0].type() == "transparencymask"
 
 
+class _WholeLayerMask(AssertionError):
+    """The current rectangular source mask hides all 64 pixels of the fixture."""
+
+
+@pytest.mark.xfail(strict=True, raises=_WholeLayerMask, reason="P0-3: mask only the changed translucent pixels")
+@pytest.mark.parametrize("command", ["+replace-color", "+recolor"])
+@pytest.mark.parametrize("weights", [bytes([255]), bytes([255, 0, 128])], ids=["one-pixel", "soft-hole"])
+def test_local_recolor_selection(edit_document, command, weights):
+    doc, layer, run = edit_document
+    layer.pixels = original = bytes([0, 0, 255, 128]) * 64
+    doc._selection = selection = FakeSelection(1, 2, len(weights), 1)
+    selection.mask = weights
+    result = run("adjust", command, "--source-color", "#ff0000", "--target-color", "#00ff00",
+                 "--use-selection")
+
+    assert layer.pixels == original and doc.selection() is selection
+    assert selection.mask == weights and not selection.calls
+    assert len(doc.stack.done) == result["undo_steps"] == 2
+    assert not list((protocol.cache_dir() / "pixels").iterdir())
+    patch = doc.activeNode()
+    assert doc.rootNode().childNodes() == [layer, patch]
+    mask, = layer.childNodes()
+    assert mask.type() == "transparencymask"
+    hidden = {2 * 8 + 1 + offset for offset, weight in enumerate(weights) if weight}
+    expected_mask = bytes(0 if i in hidden else 255 for i in range(64))
+    actual = bytes(mask.pixelData(0, 0, 8, 8))
+    if actual == bytes(64) and result["bounds"] == dict(x=0, y=0, width=8, height=8):
+        raise _WholeLayerMask(f"Expected {len(hidden)} hidden pixels, got 64")
+    assert actual == expected_mask
+    assert result["bounds"] == dict(x=1, y=2, width=len(weights), height=1)
+    assert result["changed_pixels"] == len(hidden)
+    expected = bytes([0, 255, 0, 128]) + bytes(4) + bytes([0, 128, 127, 128])
+    assert patch.pixels == expected[:4 * len(weights)]
+
+
 def test_canvas_native_u16_and_rounded_rgb_matching(edit_document):
     import struct
 
@@ -194,6 +241,9 @@ def test_batch_keeps_completed_steps_and_stops_on_first_execution_error(edit_doc
     details = error["details"]
     assert details["failed_step"] == 2 and details["completed"] == details["undo_steps"] == 1
     assert details["results"][0]["document_id"] == details["document_id"]
+    assert details["confirmed_undo_steps"] == 1
+    assert details["failed_effect"]["outcome"] == "not_applied"
+    assert details["failed_effect"]["op_id"] is None
     assert doc.rootNode().childNodes() == [layer, doc.activeNode()] and len(doc.stack.done) == 1
 
 
@@ -351,3 +401,42 @@ def test_cli_magnify_preserves_composite_pixels_and_adds_one_inset(edit_document
         assert inset.pixels == white * 6 + (white + row + white) * 2 + white * 6
     else:
         assert inset.pixels == row * 2
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_batch_failed_mask_keeps_only_verified_effect(edit_document, capsys, accepted):
+    doc, source, _ = edit_document
+    source.pixels = bytes((0, 0, 255, 128)) * 64
+    attempts = []
+
+    def fail(mask, anchor):
+        attempts.append(mask.type())
+        return accepted
+
+    source.addChildNode = fail
+    steps = [{"domain": "adjust", "command": "+replace-color", "layer": "Photo",
+              "params": {"source_color": "#FF0000", "target_color": "#00FF00"}},
+             {"domain": "adjust", "command": "+monochrome", "layer": "Photo"}]
+    assert app.main(["batch", "--steps", json.dumps(steps)]) == 1
+    response = json.loads(capsys.readouterr().out)
+    d = response["error"]["details"]
+    assert d["completed"] == d["undo_steps"] == 0 and d["results"] == []
+    assert d["failed_step"] == 1 and d["confirmed_undo_steps"] == 1
+    f = d["failed_effect"]
+    assert f["outcome"] == "partial" and f["phase"] == "attach_source_mask"
+    assert f["confirmed_undo_steps"] == 1 and f["last_action_unknown"] is accepted
+    assert f["document_id"] == d["document_id"] and f["business_sent"]
+    assert f["op_id"].startswith(response["request_id"] + ":")
+    assert f["created_uuids"] == [doc.activeNode().uniqueId().toString().strip("{}")]
+    assert doc.stack.done == ["Add Layer"] and not source.childNodes()
+    assert attempts == ["transparencymask"]
+
+
+def test_legacy_client_success_has_no_extra_fields():
+    layer = FakeNode("Photo")
+    doc = FakeDocument(layers=[layer], active_node=layer)
+    dispatcher = Dispatcher(build_ops(make_context(single_document(doc))))
+    reply = dispatcher.handle({"id": "old:2", "op": "filter.create_mask",
+                               "params": {"name": "mono"}})
+    assert set(reply) == {"id", "ok", "result"} and reply["ok"]
+    assert "confirmed_undo_steps" not in reply["result"]

@@ -92,6 +92,10 @@ Windows 默认插件目录为 `%APPDATA%\krita\pykrita`。若更改过资源目�
 
 运行 `krita-relay schema` 查看命令树，`krita-relay schema adjust +recolor` 查看单条命令的参数。操作示例见 [取色与修图](skills/krita-relay/references/color.md)、[几何与图层](skills/krita-relay/references/geometry.md)、[标注与遮挡](skills/krita-relay/references/annotate.md) 和 [批处理与撤销](skills/krita-relay/SKILL.md#batch-and-recover)。
 
+写入失败时，单条命令查看 `error.details`，批处理查看 `error.details.failed_effect`。根据 `outcome`、`phase`、`op_id`、`document_id`、`created_uuids` 和 `last_action_unknown` 核对原文档与撤销记录。尝试发送不保证插件已收到。遇到 `partial`、`applied` 或 `unknown` 时先检查现场。`created_uuids` 记录曾核实创建的对象，`recheck_attachments` 表示需要复查当前位置。`applied` 且阶段为 `cleanup` 表示写入已成功，后续缓存清理失败。
+
+批次 `completed`、`results`、`undo_steps` 只统计完整成功的步骤。`confirmed_undo_steps` 是包含失败步骤的已确认下界，`undo_steps_unknown` 为真时总数未知。切勿自动重发或自动撤销。
+
 <details>
 <summary>展开编辑命令</summary>
 

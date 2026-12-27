@@ -43,7 +43,11 @@ krita-relay batch --doc "$doc" --steps '[{"domain":"adjust","command":"+enhance"
 
 Use schema field names in `params` and put each optional `layer` beside `params`. Edits default to the then-active layer. Only the first step may open a file, in which case omit `--doc`. A failed step stops execution and leaves completed edits in place. Inspect `error.details.failed_step` (one-based) and `error.details.results` before resuming.
 
-Review the result. Record `undo_steps` and `undo_command` for each edit. Before `krita-relay undo +undo` or `krita-relay undo +redo`, check `krita-relay status --doc "$doc"` for intervening edits. These commands operate on the document's history. Omit `--layer`, supply `--steps` as needed and check `performed`. If a write times out or disconnects, inspect the document and history before retrying. Never replay a batch blindly.
+Review the result. Record `undo_steps` and `undo_command` for each edit. Before `krita-relay undo +undo` or `krita-relay undo +redo`, check `krita-relay status --doc "$doc"` for intervening edits. These commands operate on the document's history. Omit `--layer`, supply `--steps` as needed and check `performed`.
+
+If a write fails, inspect `error.details` or, for a batch, `error.details.failed_effect`. Check `outcome`, `phase`, `op_id`, `document_id`, `created_uuids` and `last_action_unknown`. Sending a request does not guarantee delivery. For `partial`, `applied` or `unknown`, check the document and history before acting. Created UUIDs identify objects observed during the edit. Recheck their placement after `recheck_attachments`. An `applied` edit followed by a `cleanup` error has already taken effect.
+
+Batch `completed`, `results` and `undo_steps` cover completed steps only. `confirmed_undo_steps` is a lower bound across the batch, including the failed step. If `undo_steps_unknown` is true, the total is uncertain. Never replay a write or undo automatically.
 
 ## Setup
 

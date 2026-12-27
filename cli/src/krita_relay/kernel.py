@@ -10,7 +10,7 @@ from .domain_helpers import resolve_ref_rect
 from .envelope import DetailedOpError
 from .imaging import coords
 from .ops_client import OpsClient
-from .paths import cache_dir, gc_views, prepare_paths, private_file
+from .paths import PixelCleanupError, cache_dir, gc_views, prepare_paths, private_file
 
 _DOMAIN_MODULES = frozenset({"adjust", "annotate", "canvas", "geometry", "layer", "retouch"})
 
@@ -33,8 +33,14 @@ def execute(domain, command, params, *, request_id, deadline_mono, config, optio
             return _view(params, bridge, target, options.get("layer"), config, deadline_mono)
         if domain in _DOMAIN_MODULES:
             module = importlib.import_module(f".{domain}", __package__)
-            return module.execute(command, params, bridge=bridge, target=target,
-                                  layer=options.get("layer"), deadline_mono=deadline_mono)
+            try:
+                return module.execute(command, params, bridge=bridge, target=target,
+                                      layer=options.get("layer"), deadline_mono=deadline_mono)
+            except PixelCleanupError as exc:
+                evidence = getattr(bridge, "last_write", None)
+                if evidence is not None:
+                    exc.details = dict(evidence, phase="cleanup")
+                raise
         if domain == "file":
             return bridge.call("doc." + command[1:], params if command == "+open" else {**target, **params})
         if domain == "undo" and command in ("+undo", "+redo"):
@@ -51,21 +57,38 @@ def _batch(steps, bridge, target, request_id, deadline_mono, config):
     doc_id = None if opening else bridge.call("doc.info", target)["document_id"]
     results = []
     undo_steps = 0
+    confirmed, incomplete = 0, False
     for index, step in enumerate(steps, 1):
+        if hasattr(bridge, "last_write"):
+            bridge.last_write = None
         try:
             result = execute(step["domain"], step["command"], step["params"], client=bridge,
                              options={"doc": doc_id, "layer": step["layer"]}, request_id=request_id,
                              deadline_mono=deadline_mono, config=config)
         except (protocol.OpError, OSError, ValueError) as exc:
             code = exc.code if isinstance(exc, protocol.OpError) else protocol.OPERATION_FAILED
-            message = exc.message if isinstance(exc, protocol.OpError) else str(exc)
+            message = exc.message if isinstance(exc, protocol.OpError) else "Local processing failed"
+            failed = getattr(exc, "details", None) or getattr(bridge, "last_write", None)
+            if not failed or "outcome" not in failed:
+                failed = protocol.write_details(None, fallback="not_applied", phase="prepare", document_id=doc_id)
+            failed = {"op_id": None, "business_sent": False, **failed}
+            details = dict(document_id=doc_id or failed.get("document_id"), failed_step=index,
+                           completed=len(results), results=results, undo_steps=undo_steps,
+                           confirmed_undo_steps=confirmed + failed["confirmed_undo_steps"],
+                           undo_steps_unknown=incomplete or failed["undo_steps_unknown"],
+                           failed_effect=failed)
             raise DetailedOpError(code, f"Batch step {index} ({step['domain']} {step['command']}): {message}",
-                                  details={"document_id": doc_id, "failed_step": index, "completed": len(results),
-                                           "results": results, "undo_steps": undo_steps}) from None
+                                  details=details) from None
         if doc_id is None:
             doc_id = result["document_id"]
         results.append(result)
         undo_steps += result.get("undo_steps", 0)
+        evidence = getattr(bridge, "last_write", None)
+        if evidence:
+            confirmed += evidence["confirmed_undo_steps"]
+            incomplete |= evidence["undo_steps_unknown"]
+        elif result.get("undo_steps", 0):
+            incomplete = True
     return {"document_id": doc_id, "completed": len(results), "results": results, "undo_steps": undo_steps}
 
 

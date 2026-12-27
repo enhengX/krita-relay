@@ -121,3 +121,45 @@ def test_explicit_nonactive_target_selection_policy(global_selection, local):
     assert target.childNodes()[-1].source is target
     assert doc.selection() is selection
     assert result["layer"] == "target"
+
+
+@pytest.mark.parametrize("fault", ["missing", "type", "parent", "position", "uuid", "duplicate", "replacement"])
+def test_filter_attachment_requires_tree_evidence(fault):
+    ops, doc, layer = setup()
+    add = layer.addChildNode
+
+    def broken(mask, anchor):
+        if fault == "missing":
+            return True
+        if fault == "replacement":
+            return add(FakeNode("other", "filtermask", uuid=mask._uuid), anchor)
+        add(mask, anchor)
+        if fault == "type":
+            mask._type = "transparencymask"
+        if fault == "parent":
+            mask._parent = doc.rootNode()
+        if fault == "position":
+            layer._children.insert(0, FakeNode("other", uuid="other"))
+        if fault == "uuid":
+            mask._uuid = "changed"
+        if fault == "duplicate":
+            doc.rootNode()._children.append(FakeNode("duplicate", uuid=mask._uuid))
+        return True
+
+    layer.addChildNode = broken
+    with pytest.raises(OpError) as error:
+        ops["filter.create_mask"]({"name": "mono"})
+    d = error.value.details
+    assert d["outcome"] == "unknown" and d["last_action_unknown"]
+    assert not d["created_uuids"] and d["confirmed_undo_steps"] == 0
+
+
+def test_filter_rejected_without_modifying_tree_or_history():
+    ops, doc, layer = setup()
+    layer.addChildNode = lambda *args: False
+    with pytest.raises(OpError) as error:
+        ops["filter.create_mask"]({"name": "mono"})
+    d = error.value.details
+    assert d["outcome"] == "not_applied" and d["phase"] == "attach_filter_mask"
+    assert not d["last_action_unknown"] and not d["undo_steps_unknown"]
+    assert not layer.childNodes() and not doc.stack.done
