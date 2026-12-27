@@ -31,6 +31,11 @@ krita-relay adjust +replace-color --doc "$doc" --source-color '#2266FF' --target
 - Use `+replace-color` to set a specific RGB value, including black, white or gray. Match with the same per-channel `--tolerance` as `+find-color` (0–255, default 0).
 - Both preserve alpha. Limit either edit to a rectangle with `--rect` or to an existing Krita selection with `--use-selection`. Omitting both matches across the layer.
 
+- For `+recolor` and `+replace-color`, update the Bridge and restart Krita if the CLI reports missing patch support. Never fall back to an unguarded write.
+- Choose a source with Inherit Alpha off. Batches containing either command check support before the first edit, including opening a document.
+- A failed read or timeout may leave a verified result layer. Check `outcome` and `created_uuids` before acting.
+- On `STALE_SOURCE`, inspect the document, source layer, frame and selection. If `outcome` is `not_applied`, read the current state before planning a new edit. If it is `partial`, inspect `created_uuids` and history first. Do not automatically retry or undo.
+
 ### Enhance or keep selected colors
 
 ```bash

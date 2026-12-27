@@ -1,3 +1,5 @@
+import hashlib
+import json
 import struct
 
 import pytest
@@ -448,3 +450,299 @@ def test_source_mask_preserves_first_attachment(tmp_path, monkeypatch, mode):
     assert d["confirmed_undo_steps"] == int(mode not in ("missing", "jump"))
     assert d["undo_steps_unknown"] is (mode not in ("stale", "reject"))
     assert d["phase"] == ("recheck_source_mask" if mode == "stale" else "attach_source_mask")
+
+
+def test_guard_records_clipped_native_read_once(tmp_path):
+    ops, doc, layer = setup(bounds=(-1, 6, 2, 1))
+    doc._selection = FakeSelection(-1, 6, 2, 1, default_pixel=255)
+    doc._selection.mask = bytes((64, 192))
+    request = {"out_path": str(tmp_path / "read"), "layer": LAYER_UUID,
+               "selection_path": str(tmp_path / "sel"), "guard_source": True,
+               "region": {"x": -3, "y": 6, "width": 3, "height": 1}}
+    meta = ops["node.read_pixels"](request)
+    guard = meta["source_guard"]
+    assert guard == json.loads(json.dumps(guard))
+    assert guard["region"] == [-1, 6, 1, 1] and guard["canvas"] == [64, 16]
+    assert guard["document_id"] == meta["document_id"] and guard["layer_uuid"] == LAYER_UUID
+    assert guard["parents"][0]["uuid"] == "root" and guard["frame"] == 0
+    assert guard["color"] == list(SRGB)
+    assert guard["projection"] == hashlib.sha256(RED).hexdigest()
+    assert guard["selection"] == {"bounds": [-1, 6, 2, 1], "outside": 255,
+                                  "digest": hashlib.sha256(bytes((64,))).hexdigest()}
+    assert layer.projection_reads == 1 and doc.wait_calls == 0
+    assert "source_guard" not in ops["node.read_pixels"]({"out_path": request["out_path"]})
+
+
+def test_guard_records_no_snapshot_for_short_exterior_read(tmp_path, monkeypatch):
+    ops, doc, _ = setup()
+    doc._selection = sel = FakeSelection(5, 6, 2, 1)
+    read = sel.pixelData
+
+    def read_inside_only(x, y, w, h):
+        return b"" if (x, y) == (4, 5) else read(x, y, w, h)
+
+    monkeypatch.setattr(sel, "pixelData", read_inside_only)
+    with pytest.raises(OpError) as caught:
+        ops["node.read_pixels"]({"out_path": str(tmp_path / "read"), "layer": LAYER_UUID,
+                                 "selection_path": str(tmp_path / "sel"), "guard_source": True})
+    assert caught.value.code == protocol.OPERATION_FAILED and not doc.calls
+
+
+@pytest.mark.parametrize("params", [
+    {"layer": LAYER_UUID, "guard_source": 1}, {"merged": True}, {"layer": "Photo"}, {},
+])
+def test_guard_requires_explicit_uuid_before_native_read(tmp_path, params):
+    ops, doc, layer = setup()
+    with pytest.raises(OpError) as caught:
+        ops["node.read_pixels"]({"out_path": str(tmp_path / "read"), "guard_source": True, **params})
+    assert caught.value.code == protocol.INVALID_PARAMS
+    assert not doc.rootNode().projection_reads and not layer.projection_reads
+
+
+@pytest.mark.parametrize("change", [
+    "pixel", "weights", "exterior", "removed_selection", "parent_lock", "frame",
+    "reopen", "same_name", "opacity", "profile", "canvas", "hidden", "blend",
+    "inherit_alpha", "parent_alpha",
+])
+def test_guard_rejects_changed_input(tmp_path, change):
+    from krita_relay_bridge.ops.source_guard import resolve_guard
+
+    layer = FakeNode("Photo", uuid=LAYER_UUID, bounds=(5, 6, 2, 1), pixels=RED * 2)
+    group = FakeNode("G", "grouplayer", children=[layer])
+    doc = FakeDocument(layers=[group], active_node=layer)
+    app = single_document(doc)
+    ctx = make_context(app)
+    doc._selection = sel = FakeSelection(5, 6, 2, 1)
+    sel.mask = bytes((64, 192))
+    guard = build_ops(ctx)["node.read_pixels"]({
+        "out_path": str(tmp_path / "read"), "layer": LAYER_UUID, "guard_source": True,
+        "selection_path": str(tmp_path / "sel")})["source_guard"]
+    assert resolve_guard(ctx, guard) == (doc, layer)
+    if change == "pixel":
+        layer.pixels = bytes(4) + RED
+    elif change == "weights":
+        sel.mask = bytes((192, 64))
+    elif change == "exterior":
+        sel.default_pixel = 255
+    elif change == "removed_selection":
+        doc._selection = None
+    elif change == "parent_lock":
+        group._locked = True
+    elif change == "frame":
+        doc._frame = 7
+    elif change == "reopen":
+        replacement = FakeDocument(name=doc.name())
+        replacement._file_name = guard["document_id"]
+        app.docs, app.active, app._windows = [replacement], replacement, []
+        doc.closed = True
+    elif change == "same_name":
+        layer._uuid, layer._name = "new-id", LAYER_UUID
+    elif change == "opacity":
+        layer._opacity = 254
+    elif change == "profile":
+        doc._color = ("RGBA", "U8", "other.icc")
+    elif change == "canvas":
+        doc._w += 1
+    elif change == "hidden":
+        layer._visible = False
+    elif change == "blend":
+        layer._blending = "multiply"
+    elif change == "inherit_alpha":
+        layer._inherit_alpha = True
+    elif change == "parent_alpha":
+        group._inherit_alpha = True
+    with pytest.raises(OpError) as caught:
+        resolve_guard(ctx, guard)
+    assert caught.value.code == protocol.STALE_SOURCE
+    assert caught.value.details["outcome"] == "not_applied"
+    assert not doc.calls and not doc.stack.done
+
+
+def test_guard_reuses_only_confirmed_bytes_for_patch_checks(tmp_path):
+    from krita_relay_bridge.ops.source_guard import resolve_guard
+
+    layer = FakeNode("Photo", uuid=LAYER_UUID, bounds=(5, 6, 2, 1), pixels=RED * 2)
+    sel = FakeSelection(5, 6, 2, 1)
+    sel.mask = bytes((64, 192))
+    doc = FakeDocument(layers=[layer], active_node=layer, selection=sel)
+    ctx = make_context(single_document(doc))
+    guard = build_ops(ctx)["node.read_pixels"]({
+        "out_path": str(tmp_path / "read"), "layer": LAYER_UUID, "guard_source": True,
+        "selection_path": str(tmp_path / "sel")})["source_guard"]
+    checked = []
+
+    def reject(data, weights):
+        checked.append((data, weights))
+        raise OpError(protocol.INVALID_PARAMS, "Patch does not match source")
+
+    with pytest.raises(OpError) as caught:
+        resolve_guard(ctx, guard, check_patch=reject)
+    assert caught.value.code == protocol.INVALID_PARAMS
+    assert checked == [(RED * 2, sel.mask)] and layer.projection_reads == 2
+    sel.mask = bytes((192, 64))
+    with pytest.raises(OpError) as caught:
+        resolve_guard(ctx, guard, check_patch=reject)
+    assert caught.value.code == protocol.STALE_SOURCE and len(checked) == 1
+    assert not doc.calls
+
+
+def _patch(ops, tmp_path, kind="paintlayer"):
+    path = tmp_path / "patch"
+    meta = ops["node.read_pixels"]({"out_path": str(path), "guard_source": True, "layer": LAYER_UUID})
+    return {"type": kind, "name": "Adjusted", "above": LAYER_UUID,
+            "document_id": meta["document_id"], "source_guard": meta["source_guard"],
+            "pixels": {**FORMAT, "path": str(path), "x": 5, "y": 6, "width": 2, "height": 1}}
+
+
+def test_patch_last_check_after_preparing_layer(tmp_path, monkeypatch):
+    ops, doc, layer = setup()
+    request = _patch(ops, tmp_path)
+    create = doc.createNode
+
+    def disturb(name, kind):
+        node = create(name, kind)
+        layer.pixels = RED + bytes(4)
+        return node
+
+    monkeypatch.setattr(doc, "createNode", disturb)
+    with pytest.raises(OpError) as caught:
+        ops["node.create_patch"](request)
+    assert caught.value.code == protocol.STALE_SOURCE
+    assert caught.value.details["outcome"] == "not_applied"
+    assert doc.rootNode().childNodes() == [layer] and not doc.stack.done
+
+
+@pytest.mark.parametrize("changed", ["source", "result", "position", "same_name"])
+def test_patch_stops_before_second_attachment(tmp_path, monkeypatch, changed):
+    import sys
+    from types import SimpleNamespace
+    from .fakes import Selection
+
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=Selection))
+    ops, doc, layer = setup()
+    request = _patch(ops, tmp_path, "maskedcopy")
+    from krita_relay_bridge.ops import pixels
+    insert = pixels.insert_node
+
+    def disturb(*args, **kwargs):
+        result = insert(*args, **kwargs)
+        if changed == "position":
+            doc.rootNode()._children.reverse()
+        elif changed == "same_name":
+            node = doc.rootNode().childNodes()[1]
+            node._name, node._uuid = result["uuid"], "replacement"
+        else:
+            nodes = doc.rootNode().childNodes()
+            nodes[int(changed == "result")].pixels = bytes(4) + RED
+        return result
+
+    monkeypatch.setattr(pixels, "insert_node", disturb)
+    with pytest.raises(OpError) as caught:
+        ops["node.create_patch"](request)
+    details = caught.value.details
+    assert details["outcome"] == "partial" and not layer.childNodes()
+    assert len(details["created_uuids"]) == len(doc.stack.done) == 1
+    assert caught.value.code == protocol.STALE_SOURCE
+    assert details["phase"] == "recheck_source_mask" and not details["last_action_unknown"]
+
+
+@pytest.mark.parametrize("bad", [
+    "missing", "outside", "position", "huge", "wrong_id", "convert", "overflow", "u16_budget",
+])
+def test_patch_checks_shape_before_native_read(tmp_path, bad):
+    ops, doc, layer = setup()
+    request = _patch(ops, tmp_path)
+    if bad == "missing":
+        del request["source_guard"]
+    if bad == "outside":
+        request["pixels"]["x"] -= 1
+    if bad == "position":
+        request["position"] = "bottom"
+    if bad == "huge":
+        request["source_guard"]["region"][2] = 2**30
+    if bad == "wrong_id":
+        request["above"] = "Photo"
+    if bad == "convert":
+        request["convert_from_srgb"] = True
+    if bad == "overflow":
+        request["source_guard"]["region"][0] = request["pixels"]["x"] = 2**31 - 1
+    if bad == "u16_budget":
+        request["source_guard"]["region"][2:] = [8192, 4097]
+        request["source_guard"]["color"][1] = "U16"
+    with pytest.raises(OpError) as caught:
+        ops["node.create_patch"](request)
+    assert caught.value.code in (protocol.INVALID_PARAMS, protocol.UNSUPPORTED_OPERATION)
+    assert caught.value.details["outcome"] == "not_applied"
+    assert not doc.calls and layer.projection_reads == 1
+
+
+def test_patch_allows_subregion_and_keeps_legacy_metadata(tmp_path):
+    ops, doc, layer = setup()
+    request = _patch(ops, tmp_path)
+    request["pixels"].update(x=6, width=1)
+    (tmp_path / "patch").write_bytes(RED)
+    result = ops["node.create_patch"](request)
+    assert result["undo_steps"] == 1 and "source_guard" not in result
+    assert layer.projection_reads == 2 and len(doc.stack.done) == 1
+
+
+def test_patch_checks_signed_u16_twice_and_ignores_unused_selection(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from .fakes import Selection
+
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=Selection))
+    data = bytes(range(16))
+    ops, doc, layer = setup(color=("RGBA", "U16", SRGB[2]), bounds=(-5, -6, 2, 1), pixels=data)
+    doc._selection = FakeSelection(-5, -6, 2, 1)
+    request = _patch(ops, tmp_path, "maskedcopy")
+    assert request["source_guard"]["selection"] is None and not doc._selection.pixel_reads
+    assert request["source_guard"]["projection"] == hashlib.sha256(data).hexdigest()
+    request["pixels"].update(color_depth="U16", bytes_per_pixel=8, x=-5, y=-6)
+    doc._selection = None
+    result = ops["node.create_patch"](request)
+    assert layer.projection_reads == 3 and doc.activeNode().pixels == data
+    assert result["undo_steps"] == len(doc.stack.done) == 2
+    assert result["source_mask"] == layer.childNodes()[0].uniqueId().toString().strip("{}")
+
+
+def test_guard_cost(monkeypatch, tmp_path):
+    import os
+    from statistics import median
+    from time import perf_counter
+
+    full = os.getenv("KRITA_RELAY_GUARD_BENCH") == "1"
+    sizes = (1024, 4096, 256) if full else (16, 32, 4)
+    for name, size in zip(("1K", "4K", "selection"), sizes):
+        side = sizes[1] if name == "selection" else size
+        data = RED * (size * size)
+        layer = FakeNode("Photo", uuid=LAYER_UUID, bounds=(0, 0, side, side))
+        doc = FakeDocument(width=side, height=side, layers=[layer], active_node=layer)
+        ctx = make_context(single_document(doc))
+        ops = build_ops(ctx)
+        request = {"layer": LAYER_UUID, "guard_source": True, "out_path": str(tmp_path / "data")}
+        if name == "selection":
+            doc._selection = FakeSelection(0, 0, size, size)
+            request.update(selection_path=str(tmp_path / "sel"),
+                           region=dict(x=0, y=0, width=size, height=size))
+        reads = []
+
+        def projection(x, y, w, h):
+            assert (x, y, w, h) == (0, 0, size, size)
+            reads.append(len(data))
+            return data
+
+        monkeypatch.setattr(layer, "projectionPixelData", projection)
+        guard = ops["node.read_pixels"](request)["source_guard"]
+        assert reads == [len(data)]
+        from krita_relay_bridge.ops.source_guard import resolve_guard
+
+        times = []
+        for _ in range(5):
+            start = perf_counter()
+            resolve_guard(ctx, guard)
+            times.append((perf_counter() - start) * 1000)
+        assert reads[1:] == [4 * size * size] * 5
+        if name == "selection":
+            assert doc._selection.pixel_reads == [(0, 0, size, size), (-1, -1, 1, 1)] * 6
+        print(name, "projection_bytes_per_check", reads[1], "median_ms", round(median(times), 3))

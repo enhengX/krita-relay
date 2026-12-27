@@ -62,6 +62,10 @@ class OpsClient:
             self.socket.close()
             self.socket = None
 
+    def handshake(self) -> dict:
+        self._connect()
+        return self.plugin_info
+
     def call(self, op, params=None):
         params = params or {}
         op_id = None

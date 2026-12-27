@@ -155,3 +155,48 @@ def test_large_response_across_multiple_reads(tmp_path):
     with socket_bridge(tmp_path, handler) as (discovery, _):
         with OpsClient("large", protocol.monotonic() + 3, discovery=discovery) as client:
             assert client.call("status") == result
+
+
+def test_patch_preflight_reuses_hello_and_deadline(tmp_path):
+    def handler(request, conn):
+        return {"protocol_version": 1, "features": ["source_guard_v1"]} if request["op"] == "hello" else {}
+
+    deadline = protocol.monotonic() + 3
+    with socket_bridge(tmp_path, handler) as (discovery, calls):
+        with OpsClient("batch", deadline, discovery=discovery) as client:
+            assert "source_guard_v1" in client.handshake()["features"]
+            client.call("doc.info")
+            assert client.handshake() == client.plugin_info
+    assert [(r["op"], r["id"]) for r in calls] == [("hello", "batch:1"), ("doc.info", "batch:2")]
+    assert all(r["deadline_mono"] == deadline for r in calls)
+
+
+@pytest.mark.parametrize("failure,code", [
+    ("old", protocol.PROTOCOL_MISMATCH), ("malformed", protocol.PROTOCOL_MISMATCH), ("timeout", protocol.TIMEOUT),
+])
+def test_patch_preflight_fails_before_any_batch_operation(runtime_env, capsys, failure, code):
+    def handler(request, conn):
+        if failure == "timeout":
+            conn.sendall(protocol.encode(protocol.failure(request["id"], protocol.TIMEOUT, "expired")))
+            return None
+        if failure == "malformed":
+            return {"protocol_version": 1, "features": "source_guard_v1"}
+        return {"protocol_version": 1}
+
+    steps = [
+        {"domain": "geometry", "command": "+crop", "params": {"x": 0, "y": 0, "width": 1, "height": 1}},
+        {"domain": "adjust", "command": "+replace-color",
+         "params": {"source_color": "#ff0000", "target_color": "#00ff00"}},
+    ]
+    with socket_bridge(protocol.config_dir(), handler) as (_, calls):
+        assert app.main(["batch", "--doc", "private.kra", "--steps", json.dumps(steps)]) == 1
+    assert [r["op"] for r in calls] == ["hello"]
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == code
+    details = error["details"]
+    assert details["failed_step"] == 2 and details["results"] == []
+    assert details["completed"] == details["undo_steps"] == details["confirmed_undo_steps"] == 0
+    effect = details["failed_effect"]
+    assert details["document_id"] is effect["document_id"] is None
+    assert not details["undo_steps_unknown"] and not effect["business_sent"] and effect["op_id"] is None
+    assert effect["phase"] == "prepare_patch" and effect["outcome"] == "not_applied"

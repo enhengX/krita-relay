@@ -192,7 +192,7 @@ def _lower_to_bottom(ctx, doc_id, doc, node, parent, anchor, deadline, capacity_
 
 
 def insert_node(ctx, doc_id, doc, placement, make_node, *, deadline_mono=None,
-                restore_active=False, after_add=None, effect=None, expected_type="paintlayer", **extra):
+                restore_active=False, after_add=None, effect=None, expected_type="paintlayer", before_add=None, **extra):
     from .outcomes import WriteEffect, attachment_before, recheck_layer, verify_attachment
     from .undo import (check_deadline, document_in_front, move_baseline, move_deadline,
                        require_single_view, sync_active_view)
@@ -204,6 +204,8 @@ def insert_node(ctx, doc_id, doc, placement, make_node, *, deadline_mono=None,
         node = make_node(parent)
         if node is None:
             raise OpError(protocol.OPERATION_FAILED, "Krita could not create the layer")
+        if before_add is not None:
+            before_add()
         snapshot = attachment_before(ctx, doc, parent, node, anchor, expected_type)
         check_deadline(deadline_mono, doc_id, 0)
         effect.begin("attach_layer")

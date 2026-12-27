@@ -24,7 +24,6 @@ def scene(tmp_path, monkeypatch, capsys):
     ctx = make_context(single_document(doc), confine_cache_paths=True)
     ops = build_ops(ctx)
     client = _LocalOpsClient(ops)
-    client.plugin_info = ops["hello"]({"protocol_version": protocol.PROTOCOL_VERSION})
     monkeypatch.setattr(kernel, "OpsClient", client)
     calls = []
     call = client.call
@@ -71,8 +70,7 @@ def _on_first_attachment(scene, change):
 
 
 def _failure(reply, code, outcome, phase):
-    if reply["ok"]:
-        pytest.fail(f"Write succeeded despite a failure during {phase}")
+    assert not reply["ok"]
     assert reply["error"]["code"] == code
     details = reply["error"]["details"]
     assert (details["outcome"], details["phase"]) == (outcome, phase)
@@ -87,15 +85,12 @@ def test_legacy_masked_adjustment_keeps_both_attachments(scene):
     assert len(scene.source.childNodes()) == 1
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="P0-2 requires a separately registered patch write")
 def test_source_guard_has_a_distinct_write_operation(scene):
-    if "node.create_patch" not in scene.ops:
-        pytest.fail("The Bridge has no guarded patch operation")
+    assert "node.create_patch" in scene.ops
     assert "node.create_patch" in protocol.WRITE_OPS
     assert "source_guard_v1" in scene.client.plugin_info.get("features", [])
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="P0-2 must reconcile doc.info with the pixel read")
 @pytest.mark.parametrize("drift", ["canvas", "profile"])
 def test_guard_rejects_drift_between_info_and_native_read(scene, monkeypatch, drift):
     call = scene.client.call
@@ -111,32 +106,57 @@ def test_guard_rejects_drift_between_info_and_native_read(scene, monkeypatch, dr
 
     monkeypatch.setattr(scene.client, "call", resize_or_convert)
     reply = _replace(scene, "--coord-space", "norm1000", "--rect", '{"x":500,"y":0,"width":500,"height":1000}')
-    if scene.calls[-1] == "node.create":
-        pytest.fail(f"CLI sent a write after a change in {drift}")
     assert scene.calls == ["doc.info", "node.read_pixels"]
     d = _failure(reply, "STALE_SOURCE", "not_applied", "prepare_patch")
     assert d["business_sent"] is False and d["op_id"] is None and d["document_id"]
     assert not scene.doc.calls and not scene.doc.stack.done
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="P0-2 excludes sources with inherited alpha")
 def test_guard_rejects_initial_inherited_alpha(scene):
     scene.source._inherit_alpha = True
     reply = _replace(scene)
-    if reply["ok"]:
-        pytest.fail("CLI copied a source with inherited alpha")
+    assert not reply["ok"]
     assert reply["error"]["code"] == protocol.UNSUPPORTED_OPERATION
     assert not scene.doc.calls
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="P0-2 must recheck inherited alpha before attaching")
 def test_guard_rechecks_inherited_alpha_before_first_attachment(scene, monkeypatch):
     _after_read(scene, monkeypatch, lambda: setattr(scene.source, "_inherit_alpha", True))
     d = _failure(_replace(scene), "STALE_SOURCE", "not_applied", "recheck_source")
     assert not d["created_uuids"] and not scene.doc.calls and not scene.doc.stack.done
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="P0-2 must recheck source and result after Qt events")
+@pytest.mark.parametrize("conflict", [False, True])
+def test_guard_stays_private_across_batch_boundary(scene, monkeypatch, conflict):
+    captured = []
+    original = scene.client.call
+
+    def observe(op, params=None):
+        result = original(op, params)
+        if op == "node.read_pixels":
+            captured.append(result["source_guard"]["projection"])
+            if conflict:
+                scene.source.pixels = bytes(4) + scene.source.pixels[4:]
+        return result
+
+    monkeypatch.setattr(scene.client, "call", observe)
+    edit = dict(domain="adjust", command="+replace-color",
+                params=dict(source_color="#ff0000", target_color="#00ff00"))
+    reply = scene.run("batch", "--steps", json.dumps([edit]))
+    assert len(captured) == 1
+    output = json.dumps(reply)
+    assert captured[0] not in output and "source_guard" not in output
+    if conflict:
+        assert not reply["ok"] and reply["error"]["code"] == protocol.STALE_SOURCE
+        details = reply["error"]["details"]
+        assert details["completed"] == details["confirmed_undo_steps"] == 0
+        assert details["failed_effect"]["outcome"] == "not_applied"
+        assert not scene.doc.stack.done and scene.source.pixels[:4] == bytes(4)
+    else:
+        assert reply["ok"] and reply["result"]["completed"] == 1
+        assert len(scene.doc.stack.done) == 2
+
+
 @pytest.mark.parametrize("change", ["inherit_alpha", "stroke", "reorder"])
 def test_guard_handles_changes_during_first_event_pump(scene, change):
     def disturb(result):
@@ -151,8 +171,6 @@ def test_guard_handles_changes_during_first_event_pump(scene, change):
 
     _on_first_attachment(scene, disturb)
     reply = _replace(scene)
-    if scene.calls[-1] == "node.create":
-        pytest.fail(f"CLI used an unguarded attachment during {change}")
     assert not scene.source.childNodes() and len(scene.doc.rootNode().childNodes()) == 2
     assert scene.calls[-1] == "node.create_patch"
     if change == "reorder":
@@ -167,7 +185,6 @@ def test_guard_handles_changes_during_first_event_pump(scene, change):
             assert scene.doc.stack.done == ["Add Layer", "User stroke"]
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="P0-2 must verify all result bytes before masking")
 def test_guard_rejects_short_result_read_before_mask(scene):
     def unreadable(result):
         result.pixelData = lambda *args: b""
@@ -177,7 +194,6 @@ def test_guard_rejects_short_result_read_before_mask(scene):
     assert len(d["created_uuids"]) == 1 and not scene.source.childNodes()
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="P0-2 must report native read errors at both checks")
 @pytest.mark.parametrize("stage", ["before_layer", "before_mask"])
 @pytest.mark.parametrize("fault", ["short", "selection", "runtime", "timeout"])
 def test_guard_distinguishes_unreadable_input_from_conflict(scene, monkeypatch, stage, fault):
@@ -209,7 +225,6 @@ def test_guard_distinguishes_unreadable_input_from_conflict(scene, monkeypatch, 
     assert not scene.source.childNodes() and not d["last_action_unknown"]
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception, reason="P0-2 must preflight mixed batches before opening or cropping")
 @pytest.mark.parametrize("opening", [False, True])
 def test_guarded_batch_checks_plugin_before_first_write(scene, tmp_path, opening):
     scene.client.plugin_info.pop("features", None)
@@ -217,8 +232,6 @@ def test_guarded_batch_checks_plugin_before_first_write(scene, tmp_path, opening
              else dict(domain="geometry", command="+crop", params=dict(x=0, y=0, width=4, height=8)))
     edit = dict(domain="adjust", command="+recolor", params=dict(source_color="#ff0000", target_color="#00ff00"))
     reply = scene.run("batch", "--steps", json.dumps([first, edit]))
-    if ("doc.open" if opening else "doc.crop") in scene.calls:
-        pytest.fail(f"CLI attempted {first['command']} before rejecting the old plugin")
     assert not set(scene.calls).intersection(protocol.WRITE_OPS)
     assert not reply["ok"] and reply["error"]["code"] == protocol.PROTOCOL_MISMATCH
     d = reply["error"]["details"]

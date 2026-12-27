@@ -7,6 +7,7 @@ from ..qt_compat import QByteArray
 from .common import (find_node, insert_node, node_uuid, require_abs_path, require_cache_output_path,
                      resolve_placement, scratch_document, write_private_bytes, write_result)
 from .outcomes import WriteEffect, attachment_before, verify_attachment
+from .source_guard import capture_guard, resolve_guard
 from .undo import check_deadline
 
 SRGB_PROFILE = "sRGB-elle-V2-srgbtrc.icc"
@@ -128,6 +129,33 @@ def _source_mask(doc, source, bounds):
     return mask
 
 
+def _validate_patch(params) -> dict:
+    guard = params.get("source_guard")
+    if (not isinstance(guard, dict) or not isinstance(guard.get("document_id"), str)
+            or not protocol.DOCUMENT_ID.fullmatch(guard["document_id"]) or guard["document_id"] != params.get("document_id")
+            or not isinstance(guard.get("layer_uuid"), str) or not guard["layer_uuid"]
+            or guard["layer_uuid"] != params.get("above")
+            or params.get("type") not in ("paintlayer", "maskedcopy")
+            or any(key in params for key in ("position", "below", "convert_from_srgb"))
+            or not isinstance(guard.get("projection"), str) or "selection" not in guard
+            or (guard["selection"] is not None and not isinstance(guard["selection"], dict))):
+        raise OpError(protocol.INVALID_PARAMS, "Invalid source or patch placement")
+    region = guard.get("region")
+    if not isinstance(region, list) or len(region) != 4:
+        raise OpError(protocol.INVALID_PARAMS, "Invalid source region")
+    rx, ry, rw, rh = rect(dict(zip(("x", "y", "width", "height"), region)))
+    if min(rx, ry) < -(2**31) or max(rx + rw - 1, ry + rh - 1) >= 2**31:
+        raise OpError(protocol.INVALID_PARAMS, "Source coordinates out of range")
+    color = guard.get("color")
+    if not isinstance(color, list) or len(color) != 3 or color[0] != "RGBA" or color[1] not in ("U8", "U16"):
+        raise OpError(protocol.INVALID_PARAMS, "Invalid source format")
+    pixel_size(rw, rh, 4 if color[1] == "U8" else 8)
+    x, y, w, h = rect(params.get("pixels"))
+    if x < rx or y < ry or x + w > rx + rw or y + h > ry + rh:
+        raise OpError(protocol.INVALID_PARAMS, "Patch must fit in the source region")
+    return guard
+
+
 def ops(ctx) -> dict:
     def read_pixels(params):
         out_path = require_cache_output_path(ctx, params.get("out_path"), "pixels")
@@ -161,30 +189,44 @@ def ops(ctx) -> dict:
                 scope = "canvas" if merged else "layer"
                 raise OpError(protocol.INVALID_PARAMS, f"region does not overlap the {scope} bounds")
         expected = pixel_size(w, h, fmt["bytes_per_pixel"])
+        guarded = params.get("guard_source", False)
+        if not isinstance(guarded, bool) or (guarded and (merged or params.get("layer") != uuid)):
+            raise OpError(protocol.INVALID_PARAMS, "guard_source requires an explicit layer UUID")
+        selection_data = None
         if "selection_path" in params:
             path = require_cache_output_path(ctx, params["selection_path"], "pixels", label="selection_path")
             selection = doc.selection()
             if selection is None:
                 raise OpError(protocol.INVALID_PARAMS, "Select an area in Krita before using --use-selection")
-            write_private_bytes(path, bytes(selection.pixelData(x, y, w, h)))
+            selection_data = bytes(selection.pixelData(x, y, w, h))
+            write_private_bytes(path, selection_data)
+            if not guarded:
+                selection_data = None
         data = bytes(node.projectionPixelData(x, y, w, h))
         if len(data) != expected:
             raise OpError(protocol.OPERATION_FAILED,
                           f"Krita returned {len(data)} bytes for a {w}x{h} "
                           f"{fmt['color_depth']} layer")
         write_private_bytes(out_path, data)
-        return {"document_id": doc_id, "uuid": uuid, "name": name,
+        meta = {"document_id": doc_id, "uuid": uuid, "name": name,
                 "x": x, "y": y, "width": w, "height": h, **fmt}
+        if guarded:
+            meta["source_guard"] = capture_guard(doc_id, doc, node, (x, y, w, h), data, selection_data)
+        return meta
 
-    def create(params, *, deadline_mono=None):
+    def create(params, *, deadline_mono=None, guard=None):
         with WriteEffect(None) as effect:
             node_type, name = params.get("type"), params.get("name")
             if node_type not in ("paintlayer", "maskedcopy"):
                 raise OpError(protocol.INVALID_PARAMS, "type must be paintlayer or maskedcopy")
             if not isinstance(name, str) or not name.strip():
                 raise OpError(protocol.INVALID_PARAMS, "name must be a non-empty string")
-            doc_id, doc = ctx.documents.resolve(params.get("document_id"))
-            effect.document_id = doc_id
+            if guard is None:
+                doc_id, doc = ctx.documents.resolve(params.get("document_id"))
+                effect.document_id = doc_id
+            else:
+                doc_id = effect.document_id = guard["document_id"]
+                doc, _ = resolve_guard(ctx, guard, pixels=False)
             convert = params.get("convert_from_srgb", False)
             if not isinstance(convert, bool):
                 raise OpError(protocol.INVALID_PARAMS, "convert_from_srgb must be a boolean")
@@ -205,9 +247,17 @@ def ops(ctx) -> dict:
                 doc.waitForDone()
 
             effect.needs_mask = mask is not None
+            check_patch = None
+
+            def check_source():
+                resolve_guard(ctx, guard, check_patch=check_patch)
+
             result = insert_node(ctx, doc_id, doc, placement, make_node, deadline_mono=deadline_mono,
-                                 after_add=after_add, effect=effect)
+                                 after_add=after_add, effect=effect,
+                                 before_add=check_source if guard is not None else None)
             if mask is not None:
+                if guard is not None:
+                    doc, source = resolve_guard(ctx, guard, result=(result["uuid"], (x, y, w, h), data))
                 snapshot = attachment_before(ctx, doc, source, mask, None, "transparencymask")
                 check_deadline(deadline_mono, doc_id, effect.steps)
                 effect.begin("attach_source_mask")
@@ -219,4 +269,9 @@ def ops(ctx) -> dict:
                 result.update(undo_steps=2, undo_command=step["undo_command"], source_mask=snapshot.node_id)
             return effect.success(result)
 
-    return {"node.read_pixels": read_pixels, "node.create": create}
+    def create_patch(params, *, deadline_mono=None):
+        with WriteEffect(None):
+            guard = _validate_patch(params)
+        return create(params, deadline_mono=deadline_mono, guard=guard)
+
+    return {"node.read_pixels": read_pixels, "node.create": create, "node.create_patch": create_patch}

@@ -18,7 +18,7 @@ monotonic = time.perf_counter if sys.platform == "win32" else time.monotonic
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 WRITE_OPS = frozenset({
     "doc.crop", "doc.resize_canvas", "doc.scale", "doc.rotate", "doc.mirror",
-    "filter.create_mask", "node.create", "undo.undo", "undo.redo", "fill.create",
+    "filter.create_mask", "node.create", "node.create_patch", "undo.undo", "undo.redo", "fill.create",
     "doc.open", "doc.export", "annotate.render",
 })
 WIRE_OPS = WRITE_OPS | {"hello", "status", "doc.info", "doc.render", "node.read_pixels", "undo.state"}
@@ -32,6 +32,7 @@ INVALID_PARAMS = "INVALID_PARAMS"
 UNSUPPORTED_OPERATION = "UNSUPPORTED_OPERATION"
 OPERATION_FAILED = "OPERATION_FAILED"
 TIMEOUT = "TIMEOUT"
+STALE_SOURCE = "STALE_SOURCE"
 
 
 class OpError(Exception):

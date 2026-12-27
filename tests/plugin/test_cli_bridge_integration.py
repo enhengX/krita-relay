@@ -18,9 +18,14 @@ from .fakes import FakeDocument, FakeNode, FakeSelection, FakeUndoStack, Selecti
 class _LocalOpsClient:
     def __init__(self, ops):
         self._dispatcher = Dispatcher(ops)
+        self.plugin_info = ops["hello"]({"protocol_version": protocol.PROTOCOL_VERSION})
+
+    def handshake(self):
+        return self.plugin_info
 
     def __call__(self, request_id, deadline_mono):
         self.request_id, self.sequence, self.last_write = request_id, 1, None
+        self.deadline_mono = deadline_mono
         return self
 
     def __enter__(self):
@@ -33,8 +38,10 @@ class _LocalOpsClient:
         self.sequence += 1
         op_id = f"{self.request_id}:{self.sequence}"
         write = op in protocol.WRITE_OPS
-        reply = self._dispatcher.handle({"id": op_id, "op": op, "params": params or {},
-                                         "with_write_evidence": write})
+        request = protocol.request(op_id, op, params or {}, self.deadline_mono)
+        if write:
+            request["with_write_evidence"] = True
+        reply = self._dispatcher.handle(protocol.decode(protocol.encode(request)), deadline_mono=self.deadline_mono)
         reply = protocol.decode(protocol.encode(reply))
         if not reply["ok"]:
             exc = protocol.OpError(**reply["error"])
@@ -440,3 +447,40 @@ def test_legacy_client_success_has_no_extra_fields():
                                "params": {"name": "mono"}})
     assert set(reply) == {"id", "ok", "result"} and reply["ok"]
     assert "confirmed_undo_steps" not in reply["result"]
+
+
+@pytest.mark.parametrize("fault", ["old", "missing", "paint"])
+@pytest.mark.parametrize("command", ["+recolor", "+replace-color"])
+def test_local_adjustment_never_falls_back(edit_document, capsys, monkeypatch, fault, command):
+    doc, layer, _ = edit_document
+    client = kernel.OpsClient
+    calls = []
+    original = client.call
+    if fault == "old":
+        client.plugin_info.pop("features", None)
+
+    def inject(op, params=None):
+        calls.append(op)
+        answer = original(op, params)
+        if op == "node.read_pixels":
+            if fault == "missing":
+                answer.pop("source_guard", None)
+            if fault == "paint":
+                layer.pixels = bytes(4) + layer.pixels[4:]
+        return answer
+
+    monkeypatch.setattr(client, "call", inject)
+    assert app.main(["adjust", command, "--source-color", "#ff0000",
+                     "--target-color", "#00ff00"]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert "node.create" not in calls
+    assert not doc.stack.done and doc.rootNode().childNodes() == [layer]
+    if fault == "paint":
+        assert calls[-1] == "node.create_patch" and error["code"] == protocol.STALE_SOURCE
+        assert error["details"]["outcome"] == "not_applied"
+    else:
+        assert "node.create_patch" not in calls and error["code"] == protocol.PROTOCOL_MISMATCH
+        assert error["details"]["outcome"] == "not_applied"
+        assert error["details"]["business_sent"] is False
+        if fault == "old":
+            assert "node.read_pixels" not in calls

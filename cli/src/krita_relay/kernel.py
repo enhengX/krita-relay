@@ -6,7 +6,7 @@ import importlib
 import uuid
 
 from krita_relay.contract.wire import protocol
-from .domain_helpers import resolve_ref_rect
+from .domain_helpers import GUARDED_COMMANDS, resolve_ref_rect
 from .envelope import DetailedOpError
 from .imaging import coords
 from .ops_client import OpsClient
@@ -52,6 +52,25 @@ def execute(domain, command, params, *, request_id, deadline_mono, config, optio
 
 
 def _batch(steps, bridge, target, request_id, deadline_mono, config):
+    # Check before even opening a document, without loading image libraries for unrelated batches.
+    for index, step in enumerate(steps, 1):
+        if step["domain"] != "adjust" or step["command"] not in GUARDED_COMMANDS:
+            continue
+        from .effects import _require_patch_support
+
+        try:
+            _require_patch_support(bridge)
+        except protocol.OpError as exc:
+            failed = protocol.write_details(None, fallback="not_applied", phase="prepare_patch",
+                                            document_id=target.get("document_id"))
+            failed.update(op_id=None, business_sent=False)
+            details = dict(document_id=failed["document_id"], failed_step=index, completed=0,
+                           results=[], undo_steps=0, confirmed_undo_steps=0, undo_steps_unknown=False,
+                           failed_effect=failed)
+            raise DetailedOpError(exc.code, f"Batch preflight for step {index} ({step['command']}) failed. {exc.message}",
+                                  details=details) from None
+        break
+
     first = steps[0]
     opening = (first["domain"], first["command"]) == ("file", "+open")
     doc_id = None if opening else bridge.call("doc.info", target)["document_id"]

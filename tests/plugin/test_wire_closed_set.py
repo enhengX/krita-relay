@@ -16,7 +16,7 @@ def test_real_dispatcher_mounts_wire_operations():
     expected = {
         "hello", "status", "doc.info", "doc.render", "doc.crop",
         "undo.state", "undo.undo", "undo.redo", "doc.resize_canvas", "doc.scale", "doc.rotate", "doc.mirror",
-        "filter.create_mask", "node.read_pixels", "node.create", "fill.create",
+        "filter.create_mask", "node.read_pixels", "node.create", "node.create_patch", "fill.create",
         "doc.open", "doc.export", "annotate.render",
     }
     assert set(dispatcher._ops) == expected == protocol.WIRE_OPS == wire_contract.WIRE_OPS

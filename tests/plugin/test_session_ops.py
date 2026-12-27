@@ -12,7 +12,7 @@ def test_hello_reports_versions():
     ops = make_ops(FakeApp())
     assert ops["hello"]({"protocol_version": protocol.PROTOCOL_VERSION}) == {
         "protocol_version": protocol.PROTOCOL_VERSION, "plugin_version": PLUGIN_VERSION,
-        "krita_version": "5.3.2", "qt_api": QT_API}
+        "krita_version": "5.3.2", "qt_api": QT_API, "features": ["source_guard_v1"]}
 
 
 @pytest.mark.parametrize("version", [3, 999])

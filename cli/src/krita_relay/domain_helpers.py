@@ -4,6 +4,8 @@ from __future__ import annotations
 from krita_relay.contract.wire import protocol
 from .imaging import coords
 
+GUARDED_COMMANDS = ("+recolor", "+replace-color")
+
 
 def find_node(info: dict, layer: str | None) -> dict:
     if layer is None:
@@ -93,7 +95,8 @@ def read_pixels(bridge, doc_id, source, region, src_path, deadline_mono):
         raise protocol.OpError(protocol.OPERATION_FAILED, f"Could not decode layer pixels: {exc}") from None
 
 
-def create_paint_layer(bridge, doc_id, name, rgba, origin, fmt, placement, dst_path, deadline_mono, *, mask_source=False):
+def create_paint_layer(bridge, doc_id, name, rgba, origin, fmt, placement, dst_path, deadline_mono, *,
+                       mask_source=False, source_guard=None):
     from .imaging import pixels
 
     bounds = {"x": origin[0], "y": origin[1], "width": int(rgba.shape[1]), "height": int(rgba.shape[0])}
@@ -104,11 +107,14 @@ def create_paint_layer(bridge, doc_id, name, rgba, origin, fmt, placement, dst_p
     except (ValueError, MemoryError) as exc:
         raise protocol.OpError(protocol.OPERATION_FAILED, f"Could not encode pixels: {exc}") from None
     protocol.remaining(deadline_mono)
-    result = bridge.call("node.create", {
+    payload = {
         "document_id": doc_id,
         "type": "maskedcopy" if mask_source else "paintlayer",
         "name": name,
         "pixels": {**out_meta, "path": str(dst_path)},
         **placement,
-    })
-    return result, bounds
+    }
+    if source_guard is not None:
+        payload["source_guard"] = source_guard
+        return bridge.call("node.create_patch", payload), bounds
+    return bridge.call("node.create", payload), bounds
