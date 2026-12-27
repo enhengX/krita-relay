@@ -75,12 +75,20 @@ def _batch(steps, bridge, target, request_id, deadline_mono, config):
     opening = (first["domain"], first["command"]) == ("file", "+open")
     doc_id = None if opening else bridge.call("doc.info", target)["document_id"]
     results = []
+    composite_pending = False
     undo_steps = 0
     confirmed, incomplete = 0, False
     for index, step in enumerate(steps, 1):
         if hasattr(bridge, "last_write"):
             bridge.last_write = None
         try:
+            if composite_pending and (step["domain"], step["command"]) == ("file", "+export"):
+                raise protocol.OpError(
+                    protocol.OPERATION_FAILED,
+                    "Export stopped. Inspect the full composite, then export separately.",
+                    details=protocol.write_details(None, fallback="not_applied", phase="check_composite",
+                                                   document_id=doc_id),
+                )
             result = execute(step["domain"], step["command"], step["params"], client=bridge,
                              options={"doc": doc_id, "layer": step["layer"]}, request_id=request_id,
                              deadline_mono=deadline_mono, config=config)
@@ -101,6 +109,9 @@ def _batch(steps, bridge, target, request_id, deadline_mono, config):
         if doc_id is None:
             doc_id = result["document_id"]
         results.append(result)
+        if (step["domain"] == "adjust" and step["command"] in GUARDED_COMMANDS
+                and result.get("changed_pixels") != 0 and result.get("composite_check_required") is not False):
+            composite_pending = True
         undo_steps += result.get("undo_steps", 0)
         evidence = getattr(bridge, "last_write", None)
         if evidence:

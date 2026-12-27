@@ -5,6 +5,7 @@ from .contract.wire import protocol
 from .domain_helpers import (GUARDED_COMMANDS, check_rgba_format, create_paint_layer, find_node, read_pixels,
                              resolve_ref_rect_from_info)
 from .imaging import adjust, colors, coords, extract, pixels
+from .imaging.patch import build_patch
 from .paths import pixel_exchange
 
 
@@ -16,7 +17,7 @@ def _patch_protocol_error(message, *, code=protocol.PROTOCOL_MISMATCH, document_
 
 def _require_patch_support(bridge) -> None:
     features = bridge.handshake().get("features")
-    if not isinstance(features, list) or "source_guard_v1" not in features:
+    if not isinstance(features, list) or "source_guard_v1" not in features or "local_recolor_v1" not in features:
         raise _patch_protocol_error("Update the KritaRelay Bridge and restart Krita before recoloring.")
 
 
@@ -58,23 +59,38 @@ def apply_effect(command, params, bridge, target, layer, deadline_mono):
             request["guard_source"] = True
         if params.get("use_selection"):
             request["selection_path"] = str(dst)
+            if guarded:
+                request["crop_to_selection"] = True
         region = _effect_rect(params, info) if guarded and params["rect"] else None
         rgba, meta = read_pixels(bridge, doc_id, request, region, src, deadline_mono)
         guard = _source_guard(info, source, meta, params.get("use_selection")) if guarded else None
         try:
             result = _render(command, params, rgba, info, meta, dst)
+            patch = build_patch(rgba, result, meta) if guarded else None
         except ValueError as exc:
             raise protocol.OpError(protocol.INVALID_PARAMS, str(exc)) from None
         except MemoryError:
             raise protocol.OpError(protocol.OPERATION_FAILED, "Not enough memory to process this layer") from None
-        # A translucent copy on top of the source would double its opacity or reveal the old backdrop.
-        mask_source = bool(np.any((result[..., 3] < 1) & (rgba[..., 3] > 0)))
+        protocol.remaining(deadline_mono)
+        origin = (meta["x"], meta["y"])
+        if guarded:
+            if patch is None:
+                return {"document_id": doc_id, "source_layer": source["uuid"], "bounds": None,
+                        "changed_pixels": 0, "undo_steps": 0, "summary": "Matched pixels already have the requested color"}
+            result, origin = patch.rgba, patch.origin
+        # Other effects can replace whole rectangles, including pixels made fully transparent.
+        mask_source = not guarded and bool(np.any((result[..., 3] < 1) & (rgba[..., 3] > 0)))
         edit, bounds = create_paint_layer(
-            bridge, doc_id, params["name"], result, (meta["x"], meta["y"]), fmt,
+            bridge, doc_id, params["name"], result, origin, fmt,
             {"above": source["uuid"]}, dst, deadline_mono, mask_source=mask_source, source_guard=guard,
+            local_recolor=guarded, hide_mask=patch.hide_mask if guarded else None,
         )
-    return {**edit, "bounds": bounds, "source_layer": source["uuid"],
-            "summary": f"Created {params['name']} on a separate paint layer"}
+    summary = f"Created {params['name']} on a separate paint layer"
+    if guarded:
+        edit["changed_pixels"] = patch.changed_pixels
+        if edit.get("composite_check_required"):
+            summary += ". Check the full composite before exporting."
+    return {**edit, "bounds": bounds, "source_layer": source["uuid"], "summary": summary}
 
 
 def _source_layer(info, layer):

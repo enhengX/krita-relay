@@ -153,7 +153,8 @@ def test_find_then_replace_clipped_layer_region_with_same_tolerance(edit_documen
     edit = run("adjust", "+replace-color", "--layer", result["layer"], "--rect", json.dumps(rect),
                "--source-color", "#ff0000", "--tolerance", "2", "--target-color", "#808080")
     assert edit["bounds"] == rect and layer.pixels == original
-    assert doc.activeNode().pixels == bytes((128, 128, 128, 255)) * 3 + black
+    assert doc.activeNode().pixels == bytes((128, 128, 128, 255)) * 3 + bytes(4)
+    assert edit["changed_pixels"] == 3
     assert edit["undo_steps"] == len(doc.stack.done) == 1
 
 
@@ -164,16 +165,12 @@ def test_replace_color_respects_soft_selection_and_transparency(edit_document):
     doc._selection.mask = bytes([255, 128])
     result = run("adjust", "+replace-color", "--source-color", "#000000",
                  "--target-color", "#FFFFFF", "--use-selection")
-    assert doc.activeNode().pixels == bytes([255, 255, 255, 128, 128, 128, 128, 128]) + original[8:]
+    assert doc.activeNode().pixels == bytes([255, 255, 255, 128, 128, 128, 128, 128])
+    assert result["bounds"] == dict(x=0, y=0, width=2, height=1)
     assert layer.pixels == original and result["undo_steps"] == 2
     assert layer.childNodes()[0].type() == "transparencymask"
 
 
-class _WholeLayerMask(AssertionError):
-    """The current rectangular source mask hides all 64 pixels of the fixture."""
-
-
-@pytest.mark.xfail(strict=True, raises=_WholeLayerMask, reason="P0-3: mask only the changed translucent pixels")
 @pytest.mark.parametrize("command", ["+replace-color", "+recolor"])
 @pytest.mark.parametrize("weights", [bytes([255]), bytes([255, 0, 128])], ids=["one-pixel", "soft-hole"])
 def test_local_recolor_selection(edit_document, command, weights):
@@ -195,13 +192,32 @@ def test_local_recolor_selection(edit_document, command, weights):
     hidden = {2 * 8 + 1 + offset for offset, weight in enumerate(weights) if weight}
     expected_mask = bytes(0 if i in hidden else 255 for i in range(64))
     actual = bytes(mask.pixelData(0, 0, 8, 8))
-    if actual == bytes(64) and result["bounds"] == dict(x=0, y=0, width=8, height=8):
-        raise _WholeLayerMask(f"Expected {len(hidden)} hidden pixels, got 64")
     assert actual == expected_mask
     assert result["bounds"] == dict(x=1, y=2, width=len(weights), height=1)
     assert result["changed_pixels"] == len(hidden)
     expected = bytes([0, 255, 0, 128]) + bytes(4) + bytes([0, 128, 127, 128])
     assert patch.pixels == expected[:4 * len(weights)]
+
+
+@pytest.mark.parametrize("command", ["+replace-color", "+recolor"])
+def test_local_recolor_inverted_selection_spans_negative_coordinates(edit_document, command):
+    doc, layer, run = edit_document
+    layer._bounds = (-2, 3, 4, 1)
+    red = bytes((0, 0, 255, 255))
+    translucent = bytes((0, 0, 255, 128))
+    layer.pixels = original = red + translucent * 2 + red
+    doc._selection = selection = FakeSelection(-1, 3, 1, 1, default_pixel=255)
+    selection.mask = bytes([0])
+    edit = run("adjust", command, "--source-color", "#ff0000", "--target-color", "#00ff00",
+               "--use-selection")
+    assert edit["bounds"] == dict(x=-2, y=3, width=4, height=1)
+    assert edit["changed_pixels"] == 3 and edit["undo_steps"] == len(doc.stack.done) == 2
+    green = bytes((0, 255, 0, 255))
+    assert doc.activeNode().pixels == green + bytes(4) + bytes((0, 255, 0, 128)) + green
+    mask, = layer.childNodes()
+    assert bytes(mask.pixelData(-2, 3, 4, 1)) == bytes((255, 255, 0, 255))
+    assert layer.pixels == original and doc.selection() is selection and not selection.calls
+    assert bytes(selection.pixelData(-2, 3, 4, 1)) == bytes((255, 0, 255, 255))
 
 
 def test_canvas_native_u16_and_rounded_rgb_matching(edit_document):
@@ -277,8 +293,8 @@ def test_cli_recolor_clips_a_document_rectangle_to_the_offset_layer(edit_documen
     rect = {"x": 1, "y": 2, "width": 3, "height": 4}
     result = run("adjust", "+recolor", "--source-color", "#ff0000", "--target-color", "#00ff00",
                  "--rect", json.dumps(rect))
-    assert result["bounds"] == {"x": 2, "y": 2, "width": 2, "height": 3}
-    assert doc.activeNode().pixels == bytes((0, 255, 0, 255, 255, 0, 0, 255)) * 3
+    assert result["bounds"] == dict(x=2, y=2, width=1, height=3)
+    assert doc.activeNode().pixels == bytes((0, 255, 0, 255)) * 3
     assert layer.pixels == original and not layer.childNodes()
     assert result["undo_steps"] == len(doc.stack.done) == 1
 
@@ -484,3 +500,53 @@ def test_local_adjustment_never_falls_back(edit_document, capsys, monkeypatch, f
         assert error["details"]["business_sent"] is False
         if fault == "old":
             assert "node.read_pixels" not in calls
+
+
+def test_recolor_keeps_an_intervening_stroke_outside_read_region(edit_document, monkeypatch):
+    doc, layer, run = edit_document
+    doc._selection = FakeSelection(2, 0, 1, 1)
+    direct = kernel.OpsClient.call
+    stroke = bytes([40, 20, 0, 255])
+
+    def edit_between_requests(op, params=None):
+        if op == "node.create_patch":
+            assert params["source_guard"]["region"] == [2, 0, 1, 1]
+            layer.pixels = stroke + layer.pixels[4:]
+        return direct(op, params)
+
+    monkeypatch.setattr(kernel.OpsClient, "call", edit_between_requests)
+    result = run("adjust", "+replace-color", "--source-color", "#FF0000",
+                 "--target-color", "#00FF00", "--use-selection")
+    assert result["bounds"] == dict(x=2, y=0, width=1, height=1)
+    assert layer.pixels[:4] == stroke and not layer.childNodes()
+
+
+def test_recolor_native_u16(edit_document):
+    import struct
+    doc, layer, run = edit_document
+    layer._color = doc._color = doc.rootNode()._color = ("RGBA", "U16", doc.colorProfile())
+    layer.pixels = struct.pack("<4H", 1, 0, 0, 65534) * 64
+    result = run("adjust", "+replace-color", "--source-color", "#000000", "--target-color", "#000000")
+    assert result["changed_pixels"] == 64 and result["undo_steps"] == 2
+    assert doc.activeNode().pixels == struct.pack("<4H", 0, 0, 0, 65534) * 64
+
+
+def test_recolor_noop_in_batch(edit_document):
+    doc, layer, run = edit_document
+    steps = [dict(domain="adjust", command="+replace-color",
+                  params=dict(source_color="#FF0000", target_color="#FF0000"))]
+    batch = run("batch", "--steps", json.dumps(steps))
+    step, = batch["results"]
+    assert batch["completed"] == 1 and batch["undo_steps"] == step["changed_pixels"] == 0
+    assert step["bounds"] is None and "uuid" not in step
+    assert doc.activeNode() is layer and not doc.stack.done and not layer.childNodes()
+
+
+def test_no_sparse_fallback_to_guard_only_bridge(edit_document, capsys):
+    doc, layer, _ = edit_document
+    kernel.OpsClient.plugin_info["features"] = ["source_guard_v1"]
+    assert app.main(["adjust", "+replace-color", "--source-color", "#FF0000",
+                     "--target-color", "#00FF00"]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == protocol.PROTOCOL_MISMATCH
+    assert not doc.stack.done and layer.projection_reads == 0

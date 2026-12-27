@@ -226,3 +226,12 @@ def test_retouch_compatible_options_can_be_previewed(capsys, args):
     argv = ["retouch", "+pixelate", "--rect", '{"x":0,"y":0,"width":8,"height":8}', *args, "--dry-run"]
     code, response = call(capsys, argv)
     assert code == 0 and response["ok"]
+
+
+@pytest.mark.parametrize("command", ["+recolor", "+replace-color"])
+def test_local_recolor_help(capsys, command):
+    code, output = call(capsys, ["schema", "adjust", command])
+    fields = output["result"]["params"]["properties"]
+    assert code == 0 and "changed_pixels" in fields["name"]["description"]
+    assert fields["use_selection"]["default"] is False
+    assert not {"crop_to_selection", "hide_mask", "source_guard"} & set(fields)

@@ -304,7 +304,7 @@ class ColorAreaParams(EffectParams, CoordParams):
 
 
 class ReplaceColorParams(ColorAreaParams):
-    name: str = "Replace color"
+    name: str = Field("Replace color", description="Patch layer name, used only when changed_pixels is positive")
     source_color: RGB
     target_color: RGB
     tolerance: ChannelTolerance = 0
@@ -322,7 +322,7 @@ class ColorRangeParams(ColorAreaParams):
 
 
 class RecolorParams(ColorRangeParams):
-    name: str = "Recolor"
+    name: str = Field("Recolor", description="Patch layer name, used only when changed_pixels is positive")
     source_color: ChromaticRGB = Field(description="Match a #RRGGBB hue with HSV saturation above 10%")
     target_color: ChromaticRGB = Field(description="Target #RRGGBB hue with HSV saturation above 10%, preserving shading")
 

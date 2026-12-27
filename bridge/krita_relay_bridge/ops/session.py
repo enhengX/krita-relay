@@ -44,7 +44,7 @@ def ops(ctx) -> dict:
                           "krita-relay and the Krita plugin")
         return {"protocol_version": protocol.PROTOCOL_VERSION,
                 "plugin_version": ctx.plugin_version,
-                "features": ["source_guard_v1"],
+                "features": ["source_guard_v1", "local_recolor_v1"],
                 "krita_version": ctx.app().version(), "qt_api": QT_API}
 
     def doc_list(params):

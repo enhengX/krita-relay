@@ -18,7 +18,7 @@ krita-relay canvas +analyze --doc "$doc" --region '{"x":40,"y":20,"width":200,"h
 
 ## Edit a paint layer
 
-For the effects below, choose a visible, unlocked RGBA U8 or U16 paint layer with Normal blending and 100% opacity. Each creates a new layer above the source. A localized edit may create a patch covering only the rectangle, so check the active layer before the next edit.
+For the effects below, choose a visible, unlocked RGBA U8 or U16 paint layer with Normal blending and 100% opacity. Edits with visible changes create a layer above the source. Check the active layer before the next edit.
 
 ### Recolor a photo or replace a flat color
 
@@ -30,11 +30,14 @@ krita-relay adjust +replace-color --doc "$doc" --source-color '#2266FF' --target
 - Use `+recolor` to shift hue and keep shading. The example targets the second line on the repository's `market.png` poster. Hue matching uses ±15° by default. Supply colors with HSV saturation above 10%.
 - Use `+replace-color` to set a specific RGB value, including black, white or gray. Match with the same per-channel `--tolerance` as `+find-color` (0–255, default 0).
 - Both preserve alpha. Limit either edit to a rectangle with `--rect` or to an existing Krita selection with `--use-selection`. Omitting both matches across the layer.
-
 - For `+recolor` and `+replace-color`, update the Bridge and restart Krita if the CLI reports missing patch support. Never fall back to an unguarded write.
-- Choose a source with Inherit Alpha off. Batches containing either command check support before the first edit, including opening a document.
+- Choose a source with Inherit Alpha off. A separate paint layer could otherwise reveal color over a transparent area. Batches containing either command check support before the first edit, including opening a document.
 - A failed read or timeout may leave a verified result layer. Check `outcome` and `created_uuids` before acting.
 - On `STALE_SOURCE`, inspect the document, source layer, frame and selection. If `outcome` is `not_applied`, read the current state before planning a new edit. If it is `partial`, inspect `created_uuids` and history first. Do not automatically retry or undo.
+- Check `changed_pixels` and `bounds`. Only changed pixels cover the original. Unmatched pixels inside the box stay transparent on the new layer. A match with no native color change returns zero changes, null bounds and zero undo steps. No matching color is a parameter error.
+- A soft selection blends the color once. For translucent changes, `source_mask` hides only those source pixels. Hiding the new layer alone leaves the mask in place. After checking history, undo the mask and the layer to restore both edits. Opaque changes take one undo step.
+- When `composite_check_required` is true, inspect the full composite before export. Check `composite_risks` for styles, clones, filters or unavailable checks. Local layer bounds alone cannot establish that the rest of the canvas is unchanged.
+- A later export in the same batch stops before writing with `failed_effect.phase=check_composite`. Earlier edits remain. Inspect the composite and, if correct, issue only the export in a separate command. Analysis and previews do not clear this check.
 
 ### Enhance or keep selected colors
 

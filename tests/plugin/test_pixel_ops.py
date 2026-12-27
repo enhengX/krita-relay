@@ -746,3 +746,216 @@ def test_guard_cost(monkeypatch, tmp_path):
         if name == "selection":
             assert doc._selection.pixel_reads == [(0, 0, size, size), (-1, -1, 1, 1)] * 6
         print(name, "projection_bytes_per_check", reads[1], "median_ms", round(median(times), 3))
+
+
+@pytest.mark.parametrize("crop,default,expected", [
+    (True, 0, [-2, -1, 2, 1]), (False, 0, [-2, -1, 4, 1]),
+    (True, 255, [-2, -1, 4, 1]), (True, 64, [-2, -1, 4, 1]),
+])
+def test_selection_read_scope(tmp_path, crop, default, expected):
+    ops, doc, _ = setup(bounds=(-2, -1, 4, 1), pixels=RED * 4)
+    doc._selection = FakeSelection(-3, -1, 3, 1, default_pixel=default)
+    req = dict(layer=LAYER_UUID, out_path=str(tmp_path / "src.bin"),
+               selection_path=str(tmp_path / "sel.bin"), guard_source=True)
+    if crop:
+        req["crop_to_selection"] = True
+    meta = ops["node.read_pixels"](req)
+    assert [meta[k] for k in ("x", "y", "width", "height")] == expected
+    assert meta["source_guard"]["region"] == expected
+    assert (tmp_path / "sel.bin").read_bytes() == bytes([255, 255] + [default] * (expected[2] - 2))
+
+
+def test_selection_read_uncertain_exterior_preserves_explicit_region(tmp_path, monkeypatch):
+    ops, doc, _ = setup(bounds=(-4, -3, 6, 1), pixels=RED * 6)
+    doc._selection = sel = FakeSelection(-3, -3, 2, 1)
+    read = sel.pixelData
+    calls = []
+
+    def uncertain(*area):
+        calls.append(area)
+        return b"" if len(calls) == 1 else read(*area)
+
+    monkeypatch.setattr(sel, "pixelData", uncertain)
+    req = dict(layer=LAYER_UUID, out_path=str(tmp_path / "src.bin"), guard_source=True,
+               selection_path=str(tmp_path / "sel.bin"), crop_to_selection=True,
+               region=dict(x=-2, y=-3, width=5, height=1))
+    assert ops["node.read_pixels"](req)["source_guard"]["region"] == [-2, -3, 4, 1]
+    assert (tmp_path / "sel.bin").read_bytes() == bytes([255, 0, 0, 0])
+    assert ops["node.read_pixels"](req)["source_guard"]["region"] == [-2, -3, 1, 1]
+
+
+def test_selection_read_budget(tmp_path):
+    ops, doc, layer = setup(bounds=(0, 0, 9000, 9000), pixels=RED)
+    req = dict(layer=LAYER_UUID, out_path=str(tmp_path / "src.bin"),
+               selection_path=str(tmp_path / "sel.bin"), guard_source=True, crop_to_selection=True)
+    doc._selection = FakeSelection(8, 10, 1, 1)
+    assert ops["node.read_pixels"](req)["source_guard"]["region"] == [8, 10, 1, 1]
+    doc._selection = FakeSelection(9001, 0, 1, 1)
+    with pytest.raises(OpError, match="no visible"):
+        ops["node.read_pixels"](req)
+    doc._selection.default_pixel = 255
+    with pytest.raises(OpError) as exc:
+        ops["node.read_pixels"](req)
+    assert exc.value.code == protocol.UNSUPPORTED_OPERATION
+    assert layer.projection_reads == 1
+
+
+@pytest.mark.parametrize("fields", [
+    {"crop_to_selection": 1}, {"crop_to_selection": True, "guard_source": True},
+    {"crop_to_selection": True, "guard_source": False},
+])
+def test_selection_read_requires_explicit_safe_request(tmp_path, fields):
+    ops, doc, layer = setup()
+    doc._selection = FakeSelection(5, 6, 1, 1)
+    req = dict(layer=LAYER_UUID, out_path=str(tmp_path / "src.bin"), **fields)
+    if fields.get("guard_source") is not True:
+        req["selection_path"] = str(tmp_path / "sel.bin")
+    with pytest.raises(OpError) as exc:
+        ops["node.read_pixels"](req)
+    assert exc.value.code == protocol.INVALID_PARAMS and not layer.projection_reads
+
+
+@pytest.mark.parametrize("fault", ["ok", "short", "long", "gray", "hole", "offset", "missing", "other_request",
+                                   "legacy", "paintlayer", "maskedcopy", "outside", "symlink", "relative"])
+def test_recolor_mask_protocol(tmp_path, monkeypatch, make_symlink, fault):
+    import sys
+    from types import SimpleNamespace
+    from .fakes import Selection
+
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=Selection))
+    monkeypatch.setenv("KRITA_RELAY_CACHE_DIR", str(tmp_path))
+    work = tmp_path / "pixels" / "req-test"
+    work.mkdir(parents=True, mode=0o700)
+    layer = FakeNode("Photo", uuid=LAYER_UUID, bounds=(5, 6, 3, 1), pixels=bytes([0, 0, 255, 128]) * 2 + RED)
+    doc = FakeDocument(layers=[layer], active_node=layer)
+    ops = make_ops(single_document(doc), confine_cache_paths=True)
+    meta = ops["node.read_pixels"](dict(layer=LAYER_UUID, guard_source=True,
+                                        out_path=str(work / "src.bin")))
+    dst, hide = work / "out.bin", work / "hide.bin"
+    dst.write_bytes(bytes([0, 255, 0, 128]) + bytes(4) + bytes([0, 255, 0, 255]))
+    hide.write_bytes({"short": bytes(2), "long": bytes(4), "gray": bytes([255, 128, 0]),
+                      "hole": bytes([255, 255, 0])}.get(fault, bytes([255, 0, 0])))
+    box = dict(x=5, y=6, width=3, height=1)
+    params = dict(document_id=meta["document_id"], source_guard=meta["source_guard"],
+                  above=LAYER_UUID, type="recolor_patch", name="Patch",
+                  pixels={**FORMAT, **box, "path": str(dst)}, hide_mask={**box, "path": str(hide)})
+    if fault == "offset":
+        params["hide_mask"]["x"] += 1
+    if fault == "missing":
+        del params["hide_mask"]
+    if fault in ("paintlayer", "maskedcopy"):
+        params["type"] = fault
+    if fault == "relative":
+        params["hide_mask"]["path"] = hide.name
+    if fault in ("outside", "other_request"):
+        outside = (tmp_path if fault == "outside" else work.parent / "req-other") / "outside.bin"
+        outside.parent.mkdir(exist_ok=True)
+        outside.write_bytes(hide.read_bytes())
+        params["hide_mask"]["path"] = str(outside)
+    if fault == "symlink":
+        link = work / "link.bin"
+        make_symlink(link, hide)
+        params["hide_mask"]["path"] = str(link)
+    if fault != "ok":
+        op = "node.create" if fault == "legacy" else "node.create_patch"
+        with pytest.raises(OpError) as exc:
+            ops[op](params)
+        assert exc.value.code == protocol.INVALID_PARAMS
+        assert exc.value.details["outcome"] == "not_applied"
+        assert not doc.stack.done and not layer.childNodes() and doc.rootNode().childNodes() == [layer]
+        return
+    result = ops["node.create_patch"](params)
+    mask, = layer.childNodes()
+    assert bytes(mask.pixelData(4, 6, 5, 1)) == bytes([255, 0, 255, 255, 255])
+    assert result["undo_steps"] == 2 and result["composite_check_required"]
+    assert "style_unknown" in result["composite_risks"]
+
+
+@pytest.mark.parametrize("fault", ["ok", "empty_mask", "hole", "reopen"])
+def test_recolor_opaque_inverted_selection(tmp_path, fault):
+    bounds = dict(x=-3, y=-1, width=3, height=1)
+    layer = FakeNode("Photo", uuid=LAYER_UUID, bounds=(-3, -1, 3, 1), pixels=RED * 3)
+    selection = FakeSelection(-2, -1, 1, 1, default_pixel=255)
+    selection.mask = b"\x00"
+    doc = FakeDocument(layers=[layer], active_node=layer, selection=selection)
+    app = single_document(doc)
+    ops = make_ops(app)
+    meta = ops["node.read_pixels"](dict(layer=LAYER_UUID, guard_source=True, crop_to_selection=True,
+                                        selection_path=str(tmp_path / "sel.bin"), out_path=str(tmp_path / "src.bin")))
+    assert meta["source_guard"]["region"] == [-3, -1, 3, 1]
+    assert (tmp_path / "sel.bin").read_bytes() == bytes([255, 0, 255])
+    dst = tmp_path / "out.bin"
+    green = bytes([0, 255, 0, 255])
+    dst.write_bytes(green + (green if fault == "hole" else bytes(4)) + green)
+    req = dict(document_id=meta["document_id"], source_guard=meta["source_guard"], above=LAYER_UUID,
+               type="recolor_patch", name="Patch", pixels={**FORMAT, **bounds, "path": str(dst)})
+    if fault == "empty_mask":
+        hide = tmp_path / "hide.bin"
+        hide.write_bytes(bytes(3))
+        req["hide_mask"] = {**bounds, "path": str(hide)}
+    if fault == "reopen":
+        replacement = FakeDocument(name=doc.name())
+        app.docs, app.active, app._windows = [replacement], replacement, []
+        doc.closed = True
+    if fault == "ok":
+        result = ops["node.create_patch"](req)
+        assert doc.activeNode().pixels == dst.read_bytes()
+        assert result["undo_steps"] == len(doc.stack.done) == 1 and "source_mask" not in result
+    else:
+        with pytest.raises(OpError) as exc:
+            ops["node.create_patch"](req)
+        assert exc.value.code == (protocol.STALE_SOURCE if fault == "reopen" else protocol.INVALID_PARAMS)
+        assert exc.value.details["outcome"] == "not_applied" and not doc.stack.done
+    assert doc.selection() is selection and not selection.calls and not layer.childNodes()
+
+
+@pytest.mark.parametrize("fault", ["pixels", "exterior"])
+def test_recolor_checks_prepared_native_mask(monkeypatch, fault):
+    import sys
+    from types import SimpleNamespace
+    from krita_relay_bridge.ops.pixels import _source_mask
+    from .fakes import Selection
+
+    class CorruptSelection(Selection):
+        def invert(self):
+            super().invert()
+            if fault == "pixels":
+                self.mask = bytes(2)
+            else:
+                self.default_pixel = 0
+
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=CorruptSelection))
+    _, doc, layer = setup()
+    with pytest.raises(OpError) as exc:
+        _source_mask(doc, layer, (5, 6, 2, 1), hide=bytes([255, 0]))
+    assert exc.value.code == protocol.OPERATION_FAILED and not doc.stack.done
+
+
+@pytest.mark.parametrize("kind", ["filterlayer", "filtermask"])
+def test_composite_risks(kind):
+    from krita_relay_bridge.ops.recolor import composite_risks
+    layer = FakeNode("Photo")
+    layer.layerStyleToAsl = lambda: ""
+    group = FakeNode("Folder", "grouplayer", children=[layer, FakeNode("Blur", kind)])
+    group.layerStyleToAsl = lambda: "<style/>"
+    doc = FakeDocument(layers=[group, FakeNode("Clone", "clonelayer")])
+    assert composite_risks(doc, layer) == ["clone", "filter", "style"]
+
+
+def test_recolor_first_exchange_u16(tmp_path, monkeypatch):
+    ops, doc, layer = setup(color=("RGBA", "U16", SRGB[2]), bounds=(0, 0, 4096, 4096), pixels=b"")
+    doc._selection = FakeSelection(20, 30, 256, 256)
+    calls = []
+
+    def project(x, y, w, h):
+        calls.append((x, y, w, h))
+        assert (w, h) == (256, 256)
+        return bytes(w * h * 8)
+
+    monkeypatch.setattr(layer, "projectionPixelData", project)
+    src, sel = tmp_path / "src.bin", tmp_path / "sel.bin"
+    ops["node.read_pixels"](dict(layer=LAYER_UUID, guard_source=True, crop_to_selection=True,
+                                 out_path=str(src), selection_path=str(sel)))
+    assert calls == [(20, 30, 256, 256)]
+    assert src.stat().st_size == 512 * 1024 == (4096 * 4096 * 8) // 256
+    assert sel.stat().st_size == 64 * 1024

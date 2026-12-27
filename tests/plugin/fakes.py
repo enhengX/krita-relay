@@ -396,6 +396,8 @@ class FakeDocument:
     def createNode(self, name, node_type):
         node = FakeNode(name, node_type, uuid=new_uuid(), bounds=(0, 0, 0, 0), color=self._color)
         node._doc = self
+        if node_type == "paintlayer":
+            node.layerStyleToAsl = lambda: ""
         return node
 
     def createTransparencyMask(self, name):

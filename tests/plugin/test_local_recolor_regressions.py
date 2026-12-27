@@ -10,25 +10,10 @@ from krita_relay import app, kernel
 from krita_relay_bridge import protocol
 from krita_relay_bridge.dispatch import OpError
 from krita_relay_bridge.ops import pixels
+from krita_relay_bridge.ops.recolor import validate_recolor_pixels
 
 from .fakes import SRGB, FakeDocument, FakeInfoObject, FakeNode, FakeSelection, Selection, make_ops, single_document
 from .test_cli_bridge_integration import _LocalOpsClient
-
-
-class _RecolorUnavailable(AssertionError):
-    """The current Bridge cannot validate a recolor_patch yet."""
-
-
-class _UncheckedExport(AssertionError):
-    """A risky batch actually overwrote the destination."""
-
-
-class _UnnecessaryWrite(AssertionError):
-    """A no-op sent a write and created history."""
-
-
-class _WriteBeforeHandshake(AssertionError):
-    """A preceding edit ran despite the missing local recolor capability."""
 
 
 @pytest.fixture
@@ -61,9 +46,6 @@ def _patch_request(folder, depth, fault=None):
     })
     assert (folder / "source.bin").read_bytes() == source.pixels
     assert (folder / "selection.bin").read_bytes() == selection.mask
-    features = ops["hello"]({"protocol_version": protocol.PROTOCOL_VERSION}).get("features", [])
-    if "local_recolor_v1" not in features:
-        raise _RecolorUnavailable("Bridge does not advertise local_recolor_v1")
     create = ops["node.create_patch"]
     assert meta["source_guard"]["region"] == [-4, -3, 5, 3]
     # The first pixel changes by one native unit. A joint shift lands on the
@@ -86,7 +68,6 @@ def _patch_request(folder, depth, fault=None):
     return doc, source, create, request, patch
 
 
-@pytest.mark.xfail(strict=True, raises=_RecolorUnavailable, reason="P0-3 requires guarded native recolor patches")
 @pytest.mark.parametrize("depth", ["U8", "U16"])
 @pytest.mark.parametrize("fault", ["hole", "opaque", "alpha", "unchanged", "empty"])
 def test_recolor_patch_rejects_inconsistent_source_pixels(exchange, depth, fault):
@@ -99,7 +80,6 @@ def test_recolor_patch_rejects_inconsistent_source_pixels(exchange, depth, fault
     assert not doc.stack.done and not source.childNodes() and doc.rootNode().childNodes() == [source]
 
 
-@pytest.mark.xfail(strict=True, raises=_RecolorUnavailable, reason="P0-3 requires sparse recolor subregions")
 @pytest.mark.parametrize("depth", ["U8", "U16"])
 def test_recolor_patch_accepts_negative_native_subregion(exchange, depth):
     doc, source, create, request, patch = _patch_request(exchange, depth)
@@ -111,7 +91,33 @@ def test_recolor_patch_accepts_negative_native_subregion(exchange, depth):
     assert source.projection_reads == 3 and len(doc.stack.done) == result["undo_steps"] == 2
 
 
-@pytest.mark.xfail(strict=True, raises=_RecolorUnavailable, reason="P0-3 requires a guarded second attachment")
+@pytest.mark.parametrize("padding", [0, 3])
+def test_u16_validation_across_blocks_and_rows(padding):
+    # Every native alpha, including low-byte-only and high-byte-only values.
+    width = 32768
+    source = b"".join(struct.pack("<4H", 0, 0, 0, a) for a in range(65536))
+    if padding:
+        source = bytes(8 * padding) + source[:8 * width] + bytes(8 * padding) + source[8 * width:]
+    patch = bytearray().join(struct.pack("<4H", 1 << (a % 16), 0, 0, a) for a in range(65536))
+    hide = bytes(1) + bytes([255]) * 65534 + bytes(1)
+    selection = bytearray([1]) * (2 * (width + padding))
+
+    def validate():
+        validate_recolor_pixels((-5, -1, width + padding, 2), (-5 + padding, -1, width, 2),
+                                "U16", bytes(patch), source, bytes(selection), hide)
+
+    validate()
+    for index in (16383, 16384, 32767, 32768, 65535):
+        saved = patch[index * 8:index * 8 + 2]
+        patch[index * 8:index * 8 + 2] = bytes(2)
+        with pytest.raises(OpError, match="conflicts"):
+            validate()
+        patch[index * 8:index * 8 + 2] = saved
+    selection[-1] = 0
+    with pytest.raises(OpError, match="conflicts"):
+        validate()
+
+
 def test_recolor_patch_stops_when_source_starts_inheriting_alpha(exchange, monkeypatch):
     doc, source, create, request, _ = _patch_request(exchange, "U16")
     insert = pixels.insert_node
@@ -131,7 +137,7 @@ def test_recolor_patch_stops_when_source_starts_inheriting_alpha(exchange, monke
     assert not source.childNodes() and len(doc.stack.done) == 1
 
 
-def _export_batch(tmp_path, monkeypatch, capsys, *, styled, unchanged=False):
+def _export_batch(tmp_path, monkeypatch, capsys, *, styled, unchanged=False, style_during_edit=None):
     layer = FakeNode("Photo", bounds=(0, 0, 1, 1), pixels=bytes([0, 0, 255, 255]))
     layer.layerStyleToAsl = lambda: "<style/>" if styled else ""
     doc = FakeDocument(layers=[layer], active_node=layer)
@@ -146,7 +152,12 @@ def _export_batch(tmp_path, monkeypatch, capsys, *, styled, unchanged=False):
         return True
 
     doc.exportImage = export
-    client = _LocalOpsClient(make_ops(single_document(doc), confine_cache_paths=True))
+    def events():
+        if style_during_edit and doc.stack.done:
+            node = layer if style_during_edit == "source" else doc.rootNode().childNodes()[1]
+            node.layerStyleToAsl = lambda: "<late-style/>"
+
+    client = _LocalOpsClient(make_ops(single_document(doc), events, confine_cache_paths=True))
     original, calls = client.call, []
 
     def track(op, params=None):
@@ -166,11 +177,11 @@ def _export_batch(tmp_path, monkeypatch, capsys, *, styled, unchanged=False):
 
 
 @pytest.mark.usefixtures("exchange")
-@pytest.mark.xfail(strict=True, raises=_UncheckedExport, reason="P0-3 must stop export pending a composite check")
-def test_batch_blocks_risky_export_after_analysis(tmp_path, monkeypatch, capsys):
-    code, reply, calls, data, doc = _export_batch(tmp_path, monkeypatch, capsys, styled=True)
-    if code == 0 and "doc.export" in calls and data == b"new":
-        raise _UncheckedExport("Styled edit was exported before review")
+@pytest.mark.parametrize("late_style", [None, "source", "result"])
+def test_batch_blocks_risky_export_after_analysis(tmp_path, monkeypatch, capsys, late_style):
+    code, reply, calls, data, doc = _export_batch(
+        tmp_path, monkeypatch, capsys, styled=not late_style, style_during_edit=late_style,
+    )
     assert "doc.export" not in calls and data == b"old"
     assert code == 1 and reply["error"]["code"] == protocol.OPERATION_FAILED
     details = reply["error"]["details"]
@@ -192,19 +203,15 @@ def test_batch_allows_export_after_safe_edit(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.usefixtures("exchange")
-@pytest.mark.xfail(strict=True, raises=_UnnecessaryWrite, reason="P0-3 must skip a native no-op")
 def test_batch_allows_export_after_no_change_on_styled_layer(tmp_path, monkeypatch, capsys):
     code, reply, calls, data, doc = _export_batch(tmp_path, monkeypatch, capsys, styled=True, unchanged=True)
     assert code == 0 and reply["result"]["completed"] == 3
     assert calls.count("doc.export") == 1 and data == b"new"
-    if doc.stack.done == ["Add Layer"] and {"node.create", "node.create_patch"}.intersection(calls):
-        raise _UnnecessaryWrite("Replacing a color with itself created a layer")
     assert not doc.stack.done and not {"node.create", "node.create_patch"}.intersection(calls)
     assert reply["result"]["results"][0]["changed_pixels"] == 0
 
 
 @pytest.mark.usefixtures("exchange")
-@pytest.mark.xfail(strict=True, raises=_WriteBeforeHandshake, reason="P0-3 must preflight both recolor features")
 def test_batch_requires_local_recolor_support_before_any_edit(monkeypatch, capsys):
     layer = FakeNode("Photo", bounds=(0, 0, 1, 1), pixels=bytes([0, 0, 255, 255]))
     doc = FakeDocument(layers=[layer], active_node=layer)
@@ -218,8 +225,6 @@ def test_batch_requires_local_recolor_support_before_any_edit(monkeypatch, capsy
     ]
     code = app.main(["batch", "--steps", json.dumps(steps)])
     reply = json.loads(capsys.readouterr().out)
-    if doc.stack.done and layer.projection_reads:
-        raise _WriteBeforeHandshake("The first layer was added before checking the second step")
     assert code == 1 and reply["error"]["code"] == protocol.PROTOCOL_MISMATCH
     details = reply["error"]["details"]
     assert details["failed_step"] == 2 and details["completed"] == 0 and details["results"] == []

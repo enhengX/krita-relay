@@ -1,6 +1,8 @@
 """Shared CLI domain helpers for node lookup, RGBA checks, coordinates, and pixels."""
 from __future__ import annotations
 
+import tempfile
+
 from krita_relay.contract.wire import protocol
 from .imaging import coords
 
@@ -96,10 +98,14 @@ def read_pixels(bridge, doc_id, source, region, src_path, deadline_mono):
 
 
 def create_paint_layer(bridge, doc_id, name, rgba, origin, fmt, placement, dst_path, deadline_mono, *,
-                       mask_source=False, source_guard=None):
+                       mask_source=False, source_guard=None, local_recolor=False, hide_mask=None):
     from .imaging import pixels
 
+    if (local_recolor and (source_guard is None or mask_source)) or (hide_mask is not None and not local_recolor):
+        raise protocol.OpError(protocol.INVALID_PARAMS, "Inconsistent recolor patch options")
     bounds = {"x": origin[0], "y": origin[1], "width": int(rgba.shape[1]), "height": int(rgba.shape[0])}
+    if hide_mask is not None and len(hide_mask) != bounds["width"] * bounds["height"]:
+        raise protocol.OpError(protocol.INVALID_PARAMS, "Wrong source mask size")
     out_meta = {**fmt, **bounds}
     protocol.remaining(deadline_mono)
     try:
@@ -109,12 +115,21 @@ def create_paint_layer(bridge, doc_id, name, rgba, origin, fmt, placement, dst_p
     protocol.remaining(deadline_mono)
     payload = {
         "document_id": doc_id,
-        "type": "maskedcopy" if mask_source else "paintlayer",
+        "type": "recolor_patch" if local_recolor else ("maskedcopy" if mask_source else "paintlayer"),
         "name": name,
         "pixels": {**out_meta, "path": str(dst_path)},
         **placement,
     }
     if source_guard is not None:
         payload["source_guard"] = source_guard
-        return bridge.call("node.create_patch", payload), bounds
-    return bridge.call("node.create", payload), bounds
+    if hide_mask is not None:
+        # pixel_exchange owns this directory and removes all three files together.
+        try:
+            with tempfile.NamedTemporaryFile(dir=dst_path.parent, prefix="hide-", suffix=".bin", delete=False) as f:
+                if f.write(hide_mask) != len(hide_mask):
+                    raise OSError("Incomplete mask")
+                payload["hide_mask"] = {**bounds, "path": f.name}
+        except OSError:
+            raise protocol.OpError(protocol.OPERATION_FAILED, "Cannot prepare the source mask") from None
+        protocol.remaining(deadline_mono)
+    return bridge.call("node.create_patch" if source_guard is not None else "node.create", payload), bounds
