@@ -200,6 +200,24 @@ class AnalyzeParams(RegionParams):
     limit: int = Field(5, ge=1, le=100, description="Maximum number of frequent RGB colors to return")
 
 
+class SnapshotParams(RegionParams):
+    pass
+
+
+class DiffParams(CoordParams):
+    before: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$", description="Snapshot ID returned by canvas +snapshot")]
+    allow_rect: FloatRegion | None = Field(None, description="Allowed change rectangle; changes outside fail the check")
+    preserve_alpha: bool = Field(False, description="Fail if any pixel alpha value changed")
+    threshold: ChannelTolerance = Field(0, description="Ignore per-channel differences up to this 8-bit tolerance")
+    diff_preview: bool = Field(False, description="Write a highlighted difference PNG to the private views cache")
+
+    @model_validator(mode="after")
+    def validate_allow_rect(self):
+        if self.coord_space == "doc" and self.allow_rect is not None:
+            _check_doc_region(self.allow_rect, "allow_rect")
+        return self
+
+
 class ViewParams(RegionParams):
     max_size: Annotated[int, Field(ge=64, le=8192)] = 1024
     regions: Annotated[

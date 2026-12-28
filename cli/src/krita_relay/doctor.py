@@ -28,7 +28,7 @@ def _permission_error(path: Path, expected: int):
 
 def check_permissions():
     directories = (protocol.config_dir(), protocol.cache_dir(),
-                   *(protocol.cache_dir() / name for name in ("views", "pixels", "run")))
+                   *(protocol.cache_dir() / name for name in ("views", "pixels", "run", "snapshots")))
     for directory in directories:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         _permission_error(directory, 0o700)
@@ -52,13 +52,14 @@ def check_permissions():
 
 def doctor(*, request_id: str, deadline_mono: float, config: dict):
     from .ops_client import OpsClient
-    from .paths import gc_views, gc_pixels
+    from .paths import gc_pixels, gc_snapshots, gc_views
     try:
         check_permissions()
     except OSError as exc:
         raise protocol.OpError(protocol.OPERATION_FAILED, f"Cannot confirm required permissions: {exc}") from None
     gc_views(config)
     gc_pixels()
+    gc_snapshots()
     warnings = []
     try:
         with OpsClient(request_id, deadline_mono) as client:

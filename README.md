@@ -106,7 +106,7 @@ Exports (including `--overwrite`) stage to a temporary file beside the destinati
 | Task | Command | Subcommands or flags |
 | --- | --- | --- |
 | Inspect documents, layers and selections | `krita-relay status` | `--doc` |
-| Preview, sample a pixel, locate colors and analyze | `krita-relay canvas` | `+view` `+sample-color` `+find-color` `+analyze` |
+| Preview, sample a pixel, locate colors, analyze and verify changes | `krita-relay canvas` | `+view` `+sample-color` `+find-color` `+analyze` `+snapshot` `+diff` |
 | Crop, resize, rotate, flip, extend the canvas | `krita-relay geometry` | `+crop` `+scale` `+orient` `+resize-canvas` |
 | Add backgrounds, import images, remove solid backgrounds, extract ink | `krita-relay layer` | `+fill` `+import` `+remove-background` `+line-art` |
 | Enhance, recolor, replace RGB, isolate a color, desaturate | `krita-relay adjust` | `+enhance` `+recolor` `+replace-color` `+keep-color` `+monochrome` |

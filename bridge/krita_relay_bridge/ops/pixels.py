@@ -283,7 +283,9 @@ def ops(ctx) -> dict:
                           f"Krita returned {len(data)} bytes for a {w}x{h} "
                           f"{fmt['color_depth']} layer")
         meta = {"document_id": doc_id, "uuid": uuid, "name": name,
-                "x": x, "y": y, "width": w, "height": h, **fmt}
+                "x": x, "y": y, "width": w, "height": h,
+                "canvas_width": doc.width(), "canvas_height": doc.height(),
+                "frame": doc.currentTime(), **fmt}
         if sample:
             if fmt["color_depth"] not in ("U8", "U16"):
                 raise OpError(protocol.UNSUPPORTED_OPERATION, "Color inspection requires U8 or U16 RGBA pixels")

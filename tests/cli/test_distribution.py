@@ -26,6 +26,8 @@ COMMAND_DRY_RUNS = (
     ("canvas", "+sample-color", "--x", "1", "--y", "2"),
     ("canvas", "+find-color", "--color", "#990000"),
     ("canvas", "+analyze"),
+    ("canvas", "+snapshot"),
+    ("canvas", "+diff", "--before", "0" * 32, "--preserve-alpha"),
     ("layer", "+fill", "--color", "#12345678", "--position", "bottom"),
     ("layer", "+import", "--path", "/tmp/input.png"),
     ("adjust", "+monochrome", "--ignore-selection"),

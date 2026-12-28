@@ -16,6 +16,7 @@ def test_catalog_contains_only_the_public_commands():
         ("schema", "list"), ("schema", "inspect"), ("file", "+open"), ("file", "+export"),
         ("undo", "+undo"), ("undo", "+redo"), ("canvas", "+view"),
         ("canvas", "+sample-color"), ("canvas", "+find-color"), ("canvas", "+analyze"),
+        ("canvas", "+snapshot"), ("canvas", "+diff"),
         ("layer", "+fill"), ("layer", "+import"), ("adjust", "+monochrome"),
         ("layer", "+remove-background"), ("layer", "+line-art"),
         ("adjust", "+enhance"), ("adjust", "+recolor"), ("adjust", "+replace-color"), ("adjust", "+keep-color"),
@@ -31,7 +32,8 @@ def test_catalog_contains_only_the_public_commands():
 
 def test_command_effects_and_target_restrictions():
     read_only = {("cli", "status"), ("cli", "doctor"), ("schema", "list"), ("schema", "inspect"), ("canvas", "+view"),
-                 ("canvas", "+sample-color"), ("canvas", "+find-color"), ("canvas", "+analyze")}
+                 ("canvas", "+sample-color"), ("canvas", "+find-color"), ("canvas", "+analyze"),
+                 ("canvas", "+snapshot"), ("canvas", "+diff")}
     target_forbidden = {
         ("cli", "setup"), ("cli", "doctor"), ("bridge", "install"), ("skill", "install"), ("file", "+open"),
     }
@@ -58,6 +60,9 @@ def test_command_models_round_trip(tmp_path):
         ("canvas", "+view"): {"grid": True, "show_selection": True, "backdrop": "checker"},
         ("canvas", "+sample-color"): {"x": 10, "y": 25},
         ("canvas", "+find-color"): {"color": "#998800"},
+        ("canvas", "+snapshot"): {},
+        ("canvas", "+diff"): {"before": "0" * 32, "allow_rect": {"x": 0, "y": 0, "width": 10, "height": 10},
+                              "preserve_alpha": True},
         ("layer", "+fill"): {"color": "#ffffff", "position": "bottom"},
         ("layer", "+import"): {"path": str(tmp_path / "in.png"), "scale": 0.5, "position": "top"},
         ("adjust", "+monochrome"): {"ignore_selection": True},

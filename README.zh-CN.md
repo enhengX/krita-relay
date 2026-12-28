@@ -106,7 +106,7 @@ Windows 默认插件目录为 `%APPDATA%\krita\pykrita`。若更改过资源目�
 | 用途 | 命令 | 子命令或选项 |
 | --- | --- | --- |
 | 查看文档、图层和选区 | `krita-relay status` | `--doc` |
-| 预览、取色、查色、分析 | `krita-relay canvas` | `+view` `+sample-color` `+find-color` `+analyze` |
+| 预览、取色、查色、分析与差异校验 | `krita-relay canvas` | `+view` `+sample-color` `+find-color` `+analyze` `+snapshot` `+diff` |
 | 裁剪、缩放、旋转、翻转、扩画布 | `krita-relay geometry` | `+crop` `+scale` `+orient` `+resize-canvas` |
 | 铺底、叠图、去底、提取线稿 | `krita-relay layer` | `+fill` `+import` `+remove-background` `+line-art` |
 | 增强、换色、替换色值、保色、转黑白 | `krita-relay adjust` | `+enhance` `+recolor` `+replace-color` `+keep-color` `+monochrome` |

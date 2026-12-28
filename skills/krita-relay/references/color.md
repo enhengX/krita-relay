@@ -62,6 +62,19 @@ Background removal clears matching pixels connected to the edges and preserves e
 
 When the original would show through a new layer, an undoable transparency mask hides the affected area of the source. Lower layers can still show through. Inspect with `krita-relay canvas +view --doc "$doc" --backdrop checker` and export PNG. Keep the original if hidden RGB values matter. Krita may zero them in fully transparent pixels on export.
 
+## Verify changes
+
+Capture a native-pixel snapshot before editing and compare after editing to catch unintended changes outside the target region or unexpected alpha edits. Snapshots stay in the private cache (up to 4 snapshots, 256 MiB total, 10-minute TTL) and compare composite against composite or layer against the same layer UUID.
+
+```bash
+krita-relay canvas +snapshot --doc "$doc"
+krita-relay canvas +diff --doc "$doc" --before 0123456789abcdef0123456789abcdef --allow-rect '{"x":40,"y":370,"width":390,"height":220}' --preserve-alpha
+```
+
+- Replace `0123456789abcdef0123456789abcdef` with the `snapshot_id` returned by `+snapshot`.
+- Only a full-canvas composite snapshot can prove `outside_pixels: 0` across the whole image. A partial `--region` or single-layer snapshot reports `full_canvas: false` and `verdict: "partial"` (with `outside_pixels: null`) when constraints are set and no violation was seen inside the checked region.
+- `verdict` is `unchanged`, `pass`, `partial` or `fail`. A `fail` or `partial` result blocks a subsequent export in the same batch with `failed_effect.phase=check_diff` and never clears `composite_check_required`. Add `--diff-preview` to write a highlighted PNG to the private views cache. KritaRelay never undoes automatically.
+
 ## Add a grayscale filter mask
 
 ```bash

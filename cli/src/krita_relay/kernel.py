@@ -57,8 +57,9 @@ def execute(domain, command, params, *, request_id, deadline_mono, config, optio
         if domain in _DOMAIN_MODULES:
             module = importlib.import_module(f".{domain}", __package__)
             try:
+                extra = {"config": config} if domain == "canvas" else {}
                 result = module.execute(command, params, bridge=bridge, target=target,
-                                        layer=options.get("layer"), deadline_mono=deadline_mono)
+                                        layer=options.get("layer"), deadline_mono=deadline_mono, **extra)
                 if domain == "adjust" and command in GUARDED_COMMANDS:
                     check = result.pop("export_check", None)
                     if params.get("_with_export_check") and result.get("changed_pixels") != 0:
@@ -149,6 +150,7 @@ def _batch(steps, bridge, target, request_id, deadline_mono, config):
     doc_id = None
     results = []
     composite_pending = False
+    diff_blocked = False
     export_checks = []
     undo_steps = 0
     confirmed, incomplete = 0, False
@@ -163,6 +165,13 @@ def _batch(steps, bridge, target, request_id, deadline_mono, config):
                     protocol.OPERATION_FAILED,
                     "Export stopped. Inspect the full composite, then export separately.",
                     details=protocol.write_details(None, fallback="not_applied", phase="check_composite",
+                                                   document_id=doc_id),
+                )
+            if diff_blocked and (step["domain"], step["command"]) == ("file", "+export"):
+                raise protocol.OpError(
+                    protocol.OPERATION_FAILED,
+                    "Export stopped because canvas +diff did not pass. Inspect the canvas before exporting separately.",
+                    details=protocol.write_details(None, fallback="not_applied", phase="check_diff",
                                                    document_id=doc_id),
                 )
             params = step["params"]
@@ -206,6 +215,8 @@ def _batch(steps, bridge, target, request_id, deadline_mono, config):
                 and (result.get("composite_check_required") is not False
                      or not export_checks or not isinstance(export_checks[-1], dict))):
             composite_pending = True
+        if (step["domain"], step["command"]) == ("canvas", "+diff") and result.get("verdict") in ("fail", "partial"):
+            diff_blocked = True
         undo_steps += result.get("undo_steps", 0)
         evidence = getattr(bridge, "last_write", None)
         if evidence:
