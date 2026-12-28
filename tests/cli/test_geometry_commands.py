@@ -5,6 +5,9 @@ from krita_relay import kernel
 from krita_relay.contract.wire import protocol
 
 
+DOC_ID = "doc-" + "a" * 32 + "-1"
+
+
 class GeometryPeer:
     def __init__(self):
         self.calls = []
@@ -12,8 +15,8 @@ class GeometryPeer:
     def call(self, op, params):
         self.calls.append((op, params))
         if op == "doc.info":
-            return {"document_id": "fixed-doc", "width": 400, "height": 300}
-        return {"document_id": "fixed-doc", "undo_steps": 1}
+            return {"document_id": DOC_ID, "width": 400, "height": 300}
+        return {"document_id": DOC_ID, "undo_steps": 1}
 
 
 def run(peer, command, params):
@@ -32,7 +35,7 @@ def run(peer, command, params):
 def test_geometry_combination_binds_first_document(command, params, op, expected):
     peer = GeometryPeer()
     run(peer, command, params)
-    assert peer.calls == [("doc.info", {"document_id": None, "summary_only": True}), (op, {"document_id": "fixed-doc", **expected})]
+    assert peer.calls == [("doc.info", {"document_id": None, "summary_only": True}), (op, {"document_id": DOC_ID, **expected})]
 
 
 def test_orient_rotate_and_flip_forward_wire_ops():

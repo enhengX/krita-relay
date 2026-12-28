@@ -29,8 +29,9 @@ For a visual target, run `krita-relay canvas +view --doc "$doc" --grid` and insp
 - [Geometry and layers](references/geometry.md) covers cropping, scaling, rotation, mirroring, borders, fills and image overlays.
 - [Colors, photos and line art](references/color.md) covers pixel sampling, locating color patches, image statistics, enhancement, recoloring, exact RGB replacement, selective color, grayscale, cutouts and ink extraction.
 - [Annotations and covers](references/annotate.md) covers text, watermarks, shapes, spotlights, magnified details, opaque covers, blur and mosaic. Check the exported image before sharing. The layered file may retain covered content.
-- Export to a new absolute path with `krita-relay file +export --doc "$doc" --path /absolute/result.png`. Use PNG for transparency. JPEG is also supported. Only pass `--overwrite` when replacement was requested. Export adds no undo step.
+- Export to a new absolute path with `krita-relay file +export --doc "$doc" --path /absolute/result.png`. Use PNG for transparency. JPEG is also supported. Only pass `--overwrite` when replacement was requested. Export stages to a temporary file beside the destination, verifies PNG/JPEG structure and dimensions before replacing or publishing, and adds no undo step.
 - When export speed matters more than file size, PNG supports `--fast-png` or `"fast_png": true` in an export step's `params`. Compression level 1 is lossless. Omit it for Krita defaults or JPEG. A Bridge without `fast_png_v1` stops the batch before the first step.
+- In a batch that recolors and then exports, `geometry +crop` and `geometry +resize-canvas` require `recolor_geometry_v1` and re-verify the tracked patches. Put `geometry +scale` or `geometry +orient` before recoloring, or export separately after inspecting the composite.
 
 Use `krita-relay schema` for the command list, `krita-relay schema annotate +shape` for individual parameters and `--dry-run` to validate an invocation locally.
 

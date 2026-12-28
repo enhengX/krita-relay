@@ -47,8 +47,8 @@ def ops(ctx) -> dict:
                 "plugin_version": ctx.plugin_version,
                 # V2 requires patch and mask digests. Advertising v1 would
                 # let an older CLI start a batch it cannot finish.
-                "features": ["source_guard_v1", "local_recolor_v2", "recolor_export_v1", "inline_sample_v1",
-                             "fast_png_v1"],
+                "features": ["source_guard_v1", "local_recolor_v2", "recolor_export_v1", "recolor_geometry_v1",
+                             "inline_sample_v1", "fast_png_v1"],
                 "krita_version": ctx.app().version(), "qt_api": QT_API}
 
     def doc_list(params):

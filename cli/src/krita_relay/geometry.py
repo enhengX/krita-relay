@@ -16,8 +16,10 @@ def execute(command, params, *, bridge, target, layer, deadline_mono):
         info = document_summary(bridge, target)
         rect = geom.canvas_rect(info["width"], info["height"], params["width"], params["height"], params["anchor"])
         protocol.remaining(deadline_mono)
-        result = bridge.call("doc.resize_canvas", {"document_id": info["document_id"],
-                             **dict(zip(("x", "y", "width", "height"), rect))})
+        payload = {"document_id": info["document_id"], **dict(zip(("x", "y", "width", "height"), rect))}
+        if params.get("_recolor_checks"):
+            payload["recolor_checks"] = params["_recolor_checks"]
+        result = bridge.call("doc.resize_canvas", payload)
     elif command == "+scale":
         w, h = params["width"], params["height"]
         if w is None or h is None:
@@ -49,7 +51,10 @@ def _crop(params, bridge, target, deadline_mono):
         rect = geom.aspect_crop(info["width"], info["height"], w / h, params["anchor"])
         rectangle = dict(zip(("x", "y", "width", "height"), rect))
     protocol.remaining(deadline_mono)
-    result = bridge.call("doc.crop", {**target, **rectangle})
+    payload = {**target, **rectangle}
+    if params.get("_recolor_checks"):
+        payload["recolor_checks"] = params["_recolor_checks"]
+    result = bridge.call("doc.crop", payload)
     return {**result, "summary": "Cropped the document in document pixel coordinates"}
 
 

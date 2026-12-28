@@ -13,8 +13,8 @@ def test_hello_reports_versions():
     assert ops["hello"]({"protocol_version": protocol.PROTOCOL_VERSION}) == {
         "protocol_version": protocol.PROTOCOL_VERSION, "plugin_version": PLUGIN_VERSION,
         "krita_version": "5.3.2", "qt_api": QT_API,
-        "features": ["source_guard_v1", "local_recolor_v2", "recolor_export_v1", "inline_sample_v1",
-                     "fast_png_v1"]}
+        "features": ["source_guard_v1", "local_recolor_v2", "recolor_export_v1", "recolor_geometry_v1",
+                     "inline_sample_v1", "fast_png_v1"]}
 
 
 @pytest.mark.parametrize("version", [3, 999])

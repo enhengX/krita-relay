@@ -104,7 +104,7 @@ def test_export_scans_global_risks_once_and_rescans_after_retry_events(batch, mo
     assert scans == [0, 1]
     assert not batch.doc.batchmode()
     if risk is None:
-        assert reply["ok"] and len(batch.attempts) == 2 and batch.dest.read_bytes() == b"new"
+        assert reply["ok"] and len(batch.attempts) == 2 and batch.dest.read_bytes() == batch.written[-1]
     else:
         assert len(batch.attempts) == 1 and not batch.dest.exists()
         failure = reply["error"]["details"]["failed_effect"]
@@ -128,6 +128,7 @@ def test_export_still_checks_styles_on_every_source_and_result(batch, index):
 
 
 @pytest.mark.parametrize("bad", [None, {}, {"document_id": None}, {"document_id": " "},
+                                 {"document_id": "B.kra"},
                                  {"document_id": "doc-" + "b" * 32 + "-2"}])
 def test_bad_summary_stops_before_any_export(bad):
     calls = []
@@ -147,9 +148,65 @@ def test_bad_summary_stops_before_any_export(bad):
     assert exc.value.details["failed_effect"]["business_sent"] is False
 
 
+def test_unbound_summary_cannot_redirect_to_another_document_by_filename(batch):
+    from .fakes import FakeDocument, FakeUndoStack
+
+    other_source = FakeNode("Photo", uuid=new_uuid(), bounds=(0, 0, 1, 1), pixels=bytes([0, 0, 255, 255]))
+    other_source.layerStyleToAsl = lambda: ""
+    other = FakeDocument("B.kra", layers=[other_source], active_node=other_source, stack=FakeUndoStack())
+    app = batch.ctx.app()
+    app.docs.append(other)
+    assert app.activeDocument() == batch.doc
+    orig = batch.client.call
+
+    def proxy(op, params=None):
+        if op == "doc.info" and params.get("summary_only"):
+            return {"document_id": "B.kra"}
+        return orig(op, params)
+
+    batch.client.call = proxy
+    batch.steps[1:] = []
+    reply = batch.run()
+    assert not reply["ok"] and reply["error"]["code"] == wire.PROTOCOL_MISMATCH
+    assert len(batch.doc.rootNode().childNodes()) == 1
+    assert len(other.rootNode().childNodes()) == 1
+    assert reply["error"]["details"]["failed_effect"]["business_sent"] is False
+    assert reply["error"]["details"]["failed_effect"]["outcome"] == "not_applied"
+
+
+@pytest.mark.parametrize("bad_id", ["B.kra", "", None])
+def test_bad_open_document_id_stops_batch_and_preserves_applied_open(bad_id):
+    calls = []
+    bridge = SimpleNamespace(last_write=None)
+
+    def call(op, params):
+        calls.append(op)
+        if op == "doc.open":
+            bridge.last_write = dict(
+                outcome="applied", phase="finish", document_id=None, created_uuids=[],
+                confirmed_undo_steps=0, last_action_unknown=False, undo_steps_unknown=False,
+                op_id="req:2", business_sent=True,
+            )
+            return {"document_id": bad_id, "undo_steps": 0}
+        pytest.fail(f"unexpected op {op}")
+
+    bridge.call = call
+    steps = [
+        dict(domain="file", command="+open", layer=None, params={"path": "/abs/in.png"}),
+        dict(domain="file", command="+export", layer=None, params={"path": "/abs/out.png"}),
+    ]
+    with pytest.raises(DetailedOpError) as exc:
+        kernel.execute("cli", "batch", dict(steps=steps), request_id="req",
+                       deadline_mono=wire.monotonic() + 10, config={}, options={}, client=bridge)
+    assert calls == ["doc.open"] and exc.value.code == wire.PROTOCOL_MISMATCH
+    effect = exc.value.details["failed_effect"]
+    assert effect["outcome"] == "applied" and effect["phase"] == "bind_document"
+    assert effect["business_sent"] is True
+
+
 @pytest.mark.parametrize("bad", [None, 0, True, -1, 1.5, "50"])
 def test_geometry_rejects_invalid_summary_dimensions(bad):
-    bridge = SimpleNamespace(call=lambda *args: dict(document_id="doc", width=bad, height=1))
+    bridge = SimpleNamespace(call=lambda *args: dict(document_id="doc-" + "a" * 32 + "-1", width=bad, height=1))
     with pytest.raises(wire.OpError) as exc:
         domain_helpers.document_summary(bridge, {"document_id": None})
     assert exc.value.code == wire.PROTOCOL_MISMATCH

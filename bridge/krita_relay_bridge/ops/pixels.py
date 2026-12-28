@@ -7,7 +7,7 @@ from ..dispatch import OpError
 from ..qt_compat import QByteArray
 from .common import (find_node, insert_node, node_uuid, require_abs_path, require_cache_output_path,
                      resolve_placement, scratch_document, write_private_bytes, write_result)
-from .outcomes import WriteEffect, attachment_before, recheck_layer, verify_attachment
+from .outcomes import WriteEffect, attachment_before, recheck_history, recheck_layer, verify_attachment
 from .recolor import composite_risks, read_recolor_file, validate_recolor_pixels
 from .source_guard import (capture_guard, finish_recolor, mask_pixels, resolve_guard, selection_geometry,
                            source_pixels_digest)
@@ -170,7 +170,11 @@ def _restore_recolor_layer(ctx, doc_id, doc, mask, effect):
     ctx.process_events()
     recheck_layer(ctx, doc, effect)
     if active_target_view(app, doc) is None:
-        return
+        raise OpError(
+            protocol.OPERATION_FAILED,
+            f"document {doc_id}: recolor applied but active document changed during activation; "
+            "history could not be verified. Inspect the document.",
+        )
     if (native_history(app, doc) or top_command(app)) != before:
         raise OpError(protocol.OPERATION_FAILED,
                       f"document {doc_id}: recolor applied but history changed during activation. Inspect the document.")
@@ -357,6 +361,13 @@ def ops(ctx) -> dict:
                 if local:
                     before_mask = source_pixels_digest(source, guard["region"])
                 snapshot = attachment_before(ctx, doc, source, mask, None, "transparencymask")
+                recheck_history(ctx, doc, effect, phase="recheck_source_mask", state=snapshot.history)
+                if local and effect.history_conflict:
+                    effect.phase = "recheck_source_mask"
+                    raise OpError(
+                        protocol.OPERATION_FAILED,
+                        f"document {doc_id}: unexpected history change before attaching source mask. Inspect the document.",
+                    )
                 check_deadline(deadline_mono, doc_id, effect.steps)
                 effect.begin("attach_source_mask")
                 accepted = source.addChildNode(mask, None)
@@ -372,6 +383,11 @@ def ops(ctx) -> dict:
                         _restore_recolor_layer(ctx, doc_id, doc, mask, effect)
                     check = finish_recolor(ctx, guard, result, bounds, data, hide, before_mask=before_mask,
                                            export_digest=export_digest)
+                    if effect.history_conflict:
+                        raise OpError(
+                            protocol.OPERATION_FAILED,
+                            f"document {doc_id}: recolor applied but unexpected history change occurred. Inspect the document.",
+                        )
                     if check is not None:
                         result["export_check"] = check
                 except Exception:

@@ -439,6 +439,18 @@ def _solid_image(w, h):
     return image
 
 
+def write_valid_image(path, width, height, *, color=0xFF112233) -> bytes:
+    """Write a minimal valid PNG or JPEG matching the document dimensions."""
+    from pathlib import Path
+
+    target = Path(path)
+    fmt = "JPEG" if target.suffix.lower() in (".jpg", ".jpeg") else "PNG"
+    image = QImage(width, height, QImage.Format_ARGB32)
+    image.fill(color)
+    assert image.save(str(target), fmt)
+    return target.read_bytes()
+
+
 class FakeAction:
     def __init__(self, enabled, text, trigger):
         self._enabled, self._text, self._trigger = enabled, text, trigger

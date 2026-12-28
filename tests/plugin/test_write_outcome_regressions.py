@@ -62,6 +62,7 @@ def test_foreign_history_is_not_attributed_to_attachment(change):
     assert not history.undo
     assert history.unknown_undo and history.confirmed_cursor is None
     assert reply["confirmed_undo_steps"] == 0 and reply["undo_steps_unknown"]
+    assert reply["result"]["undo_command"] is None
 
 
 def test_localized_attachment_owns_the_matching_history_entry():
@@ -95,6 +96,7 @@ def test_same_named_user_edit_can_displace_a_filter_entry_at_capacity(capacity):
     assert doc.stack.done[-1] == "Add Layer" and len(doc.stack.done) == capacity
     assert doc.rootNode().childNodes()[-1].name() == "User layer"
     assert reply["confirmed_undo_steps"] == 0 and reply["undo_steps_unknown"]
+    assert reply["result"]["undo_command"] is None
     history = ctx.documents.history.for_document(ctx.documents.id_for(doc))
     assert not history.undo and history.unknown_undo and history.confirmed_cursor is None
 
@@ -231,3 +233,122 @@ def test_move_refused_before_trigger_is_known(tmp_path, monkeypatch, reason):
     assert d["outcome"] == "partial" and d["phase"] == "lower_layer"
     assert d["confirmed_undo_steps"] == 1 and d["created_uuids"] == [node_uuid(doc.activeNode())]
     assert not d["last_action_unknown"] and not d["undo_steps_unknown"]
+
+
+@pytest.mark.parametrize("placement", ["bottom", "below_bottom"])
+@pytest.mark.parametrize("when", ["front_switch", "before_move"])
+def test_bottom_insert_stops_when_anchor_moves(tmp_path, placement, when):
+    photo = FakeNode("Photo", uuid="00000000-0000-0000-0000-000000000001")
+    top = FakeNode("Top", uuid="00000000-0000-0000-0000-000000000002")
+    doc = FakeDocument("target", layers=[photo, top], active_node=photo)
+    front = FakeDocument("front", stack=FakeUndoStack())
+    app = single_document(doc)
+    app.docs.append(front)
+    app.windows()[0].addView(front)
+    fired = []
+    move = app.action("move_layer_down")
+    orig_trigger = move.trigger
+
+    def trigger():
+        fired.append(True)
+        orig_trigger()
+
+    move.trigger = trigger
+    reordered = []
+
+    def events():
+        if reordered:
+            return
+        if when == "front_switch" and app.activeDocument() is doc and not doc.stack.done:
+            reordered.append("front_switch")
+            doc.rootNode()._children.reverse()
+            doc.stack.push("Reorder")
+        elif (when == "before_move" and app.activeDocument() is doc
+              and len(doc.rootNode().childNodes()) == 3
+              and doc.activeNode() is not None and doc.activeNode().name() == "Inserted"):
+            reordered.append("before_move")
+            doc.rootNode()._children.reverse()
+            doc.stack.push("Reorder")
+
+    ctx = make_context(app, events)
+    data = tmp_path / "px.bin"
+    data.write_bytes(bytes((255, 0, 0, 255)))
+    params = {
+        "document_id": ctx.documents.id_for(doc),
+        "type": "paintlayer",
+        "name": "Inserted",
+        "pixels": {"x": 0, "y": 0, "width": 1, "height": 1, "path": str(data),
+                   "color_model": "RGBA", "color_depth": "U8", "color_profile": doc.colorProfile(),
+                   "channel_order": "BGRA", "bytes_per_pixel": 4},
+    }
+    if placement == "bottom":
+        params["position"] = "bottom"
+    else:
+        params["below"] = node_uuid(photo)
+
+    with pytest.raises(protocol.OpError) as caught:
+        build_ops(ctx)["node.create"](params)
+
+    assert reordered == [when]
+    assert not fired
+    d = caught.value.details
+    if when == "front_switch":
+        assert d["outcome"] == "not_applied" and d["confirmed_undo_steps"] == 0
+        assert not d["created_uuids"] and not d["last_action_unknown"]
+        assert doc.stack.done == ["Reorder"]
+        assert [n.name() for n in doc.rootNode().childNodes()] == ["Top", "Photo"]
+    else:
+        assert d["outcome"] == "partial" and d["phase"] == "lower_layer"
+        assert d["confirmed_undo_steps"] == 1 and not d["last_action_unknown"]
+        assert doc.stack.done == ["Add Layer", "Reorder"]
+
+
+def test_adjacent_insert_rejects_removed_or_reparented_anchor(tmp_path):
+    photo = FakeNode("Photo", uuid="00000000-0000-0000-0000-000000000001")
+    top = FakeNode("Top", uuid="00000000-0000-0000-0000-000000000002")
+    doc = FakeDocument("target", layers=[photo, top], active_node=photo)
+    app = single_document(doc)
+    ctx = make_context(app)
+    orig_create = doc.createNode
+
+    def create_and_remove(name, kind):
+        node = orig_create(name, kind)
+        top.remove()
+        return node
+
+    doc.createNode = create_and_remove
+    data = tmp_path / "px.bin"
+    data.write_bytes(bytes((255, 0, 0, 255)))
+    with pytest.raises(protocol.OpError) as caught:
+        build_ops(ctx)["node.create"]({
+            "document_id": ctx.documents.id_for(doc),
+            "type": "paintlayer",
+            "name": "Inserted",
+            "above": node_uuid(top),
+            "pixels": {"x": 0, "y": 0, "width": 1, "height": 1, "path": str(data),
+                       "color_model": "RGBA", "color_depth": "U8", "color_profile": doc.colorProfile(),
+                       "channel_order": "BGRA", "bytes_per_pixel": 4},
+        })
+    assert caught.value.code == protocol.OPERATION_FAILED
+    assert caught.value.details["outcome"] == "not_applied"
+    assert not caught.value.details["last_action_unknown"]
+
+
+def test_below_bottom_normal_insert_still_succeeds(tmp_path):
+    photo = FakeNode("Photo", uuid="00000000-0000-0000-0000-000000000001")
+    top = FakeNode("Top", uuid="00000000-0000-0000-0000-000000000002")
+    doc = FakeDocument("target", layers=[photo, top], active_node=top)
+    ctx = make_context(single_document(doc))
+    data = tmp_path / "px.bin"
+    data.write_bytes(bytes((255, 0, 0, 255)))
+    result = build_ops(ctx)["node.create"]({
+        "document_id": ctx.documents.id_for(doc),
+        "type": "paintlayer",
+        "name": "Inserted",
+        "below": node_uuid(photo),
+        "pixels": {"x": 0, "y": 0, "width": 1, "height": 1, "path": str(data),
+                   "color_model": "RGBA", "color_depth": "U8", "color_profile": doc.colorProfile(),
+                   "channel_order": "BGRA", "bytes_per_pixel": 4},
+    })
+    assert result["undo_steps"] == 2 and doc.stack.done == ["Add Layer", "Lower Nodes"]
+    assert [n.name() for n in doc.rootNode().childNodes()] == ["Inserted", "Photo", "Top"]

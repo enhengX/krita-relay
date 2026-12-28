@@ -10,7 +10,7 @@ from krita_relay_bridge import protocol
 from krita_relay_bridge.ops import build_ops
 from krita_relay_bridge.ops.common import node_uuid
 
-from .fakes import FakeDocument, FakeInfoObject, FakeNode, Selection, make_context, new_uuid, single_document
+from .fakes import FakeDocument, FakeInfoObject, FakeNode, Selection, make_context, new_uuid, single_document, write_valid_image
 from .test_cli_bridge_integration import _LocalOpsClient
 from .test_write_outcome_regressions import _document, _write
 
@@ -32,10 +32,11 @@ def batch(tmp_path, monkeypatch, capsys):
     doc.batchmode = lambda: doc._batch
     doc.setBatchmode = lambda flag: setattr(doc, "_batch", flag)
     attempts = []
+    written = []
 
     def export(path, info):
         attempts.append(path)
-        dest.write_bytes(b"new")
+        written.append(write_valid_image(path, doc.width(), doc.height(), color=0xFF00FF00))
         return True
 
     doc.exportImage = export
@@ -53,7 +54,7 @@ def batch(tmp_path, monkeypatch, capsys):
         return reply
 
     return SimpleNamespace(doc=doc, source=source, ctx=ctx, client=client, dest=dest, attempts=attempts,
-                           steps=steps, run=run)
+                           written=written, steps=steps, run=run)
 
 
 @pytest.mark.parametrize("alpha", [255, 128])
@@ -61,7 +62,7 @@ def test_unchanged_result_can_still_be_exported(batch, alpha):
     batch.source.pixels = bytes([0, 0, 255, alpha])
     reply = batch.run()
     assert reply["ok"] and reply["result"]["completed"] == 3
-    assert batch.attempts == [str(batch.dest)] and batch.dest.read_bytes() == b"new"
+    assert len(batch.attempts) == 1 and batch.dest.read_bytes() == batch.written[-1]
     assert reply["result"]["results"][0]["undo_steps"] == len(batch.doc.stack.done) == 1 + (alpha < 255)
     assert not batch.doc.batchmode()
 
@@ -71,6 +72,7 @@ def test_fast_png_is_scoped_to_one_export_after_recolor(batch):
 
     def capture(path, info):
         compressions.append(info.property("compression"))
+        write_valid_image(path, batch.doc.width(), batch.doc.height(), color=0xFF00FF00)
         return True
 
     batch.doc.exportImage = capture
@@ -217,7 +219,7 @@ def test_repeated_recolors_on_one_source_require_disjoint_verified_layers(batch,
     batch.client.call = before_export
     reply = batch.run()
     if change == "none" or change == "older_mask" and alpha == 255:
-        assert reply["ok"] and batch.dest.read_bytes() == b"new"
+        assert reply["ok"] and batch.dest.read_bytes() == batch.written[-1]
     else:
         assert reply["error"]["details"]["failed_effect"]["phase"] == "check_composite"
         assert not batch.attempts and batch.dest.read_bytes() == b"old"
@@ -252,7 +254,7 @@ def test_recolor_on_newer_sibling_accounts_for_all_verified_intervening_layers(b
         assert reply["error"]["details"]["failed_step"] == 4
         assert batch.dest.read_bytes() == b"old"
     else:
-        assert reply["ok"] and batch.dest.read_bytes() == b"new"
+        assert reply["ok"] and batch.dest.read_bytes() == batch.written[-1]
 
 
 def test_old_bridge_rejected_before_writes_only_when_export_follows_recolor(batch):
@@ -287,7 +289,7 @@ def test_export_checks_each_earlier_recolor_in_the_batch(batch, monkeypatch, hid
         assert not batch.attempts and batch.dest.read_bytes() == b"old"
     else:
         assert reply["ok"] and reply["result"]["completed"] == 4
-        assert batch.attempts == [str(batch.dest)] and batch.dest.read_bytes() == b"new"
+        assert len(batch.attempts) == 1 and batch.dest.read_bytes() == batch.written[-1]
 
 
 @pytest.mark.parametrize("change", ["style", "pixels"])
@@ -313,7 +315,7 @@ def test_retry_rechecks_recolor_after_processing_events(batch, change):
         assert batch.source.layerStyleToAsl()
     else:
         assert batch.doc.rootNode().childNodes()[1].pixels == bytes(4)
-    assert batch.attempts == [str(batch.dest)] and not batch.dest.exists()
+    assert len(batch.attempts) == 1 and not batch.dest.exists()
     assert not reply["ok"] and not batch.doc.batchmode()
     assert reply["error"]["details"]["failed_step"] == 3
 
@@ -377,7 +379,7 @@ def test_nested_recolor_exports_only_with_its_verified_descendants(batch, distur
     reply = batch.run()
     if disturb == "none":
         assert reply["ok"] and reply["result"]["completed"] == 4
-        assert batch.dest.read_bytes() == b"new"
+        assert batch.dest.read_bytes() == batch.written[-1]
     else:
         assert not reply["ok"] and reply["error"]["details"]["failed_step"] == 4
         assert reply["error"]["details"]["failed_effect"]["phase"] == "check_composite"

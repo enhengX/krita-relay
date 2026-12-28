@@ -34,6 +34,9 @@ def integration_bridge(tmp_path):
                        "visible": True, "children": []}]},
     ]
 
+    doc_id = "doc-" + "1" * 32 + "-1"
+    new_doc_id = "doc-" + "2" * 32 + "-2"
+
     def handler(message, connection):
         state["calls"].append({**message, "_connection": connection})
         params, op = message["params"], message["op"]
@@ -42,21 +45,21 @@ def integration_bridge(tmp_path):
             result = {"protocol_version": 1, "plugin_version": "0.1.0"}
         elif op == "status":
             result = {"protocol_version": 1, "plugin_version": "0.1.0", "documents": [
-                {"document_id": "doc-integration", "name": "CLI integration", "width": state["width"], "height": state["height"]}]}
+                {"document_id": doc_id, "name": "CLI integration", "width": state["width"], "height": state["height"]}]}
         elif op == "doc.info":
-            result = {"document_id": "doc-integration", "width": state["width"], "height": state["height"],
+            result = {"document_id": doc_id, "width": state["width"], "height": state["height"],
                       "selection": state["selection"], "active_layer": "active", "layers": state["layers"]}
         elif op == "doc.open":
-            result = {"document_id": "new-doc", "undo_steps": 0}
+            result = {"document_id": new_doc_id, "undo_steps": 0}
         elif op == "undo.state":
-            result = {"document_id": "doc-integration", "undo": {
+            result = {"document_id": doc_id, "undo": {
                 "available": bool(state["history"]), "command": "Edit" if state["history"] else "",
                 "text": "Undo Edit" if state["history"] else "Undo "},
                 "redo": {"available": False, "command": "", "text": "Redo "}}
         elif op == "doc.render":
             Path(params["out_path"]).write_bytes(PNG)
             region = params.get("region") or {"x": 0, "y": 0, "width": state["width"], "height": state["height"]}
-            result = {"document_id": "doc-integration", "path": params["out_path"], "image_width": 1,
+            result = {"document_id": doc_id, "path": params["out_path"], "image_width": 1,
                       "image_height": 1, "region": region, "scale": 1 / region["width"],
                       "scale_x": 1 / region["width"], "scale_y": 1 / region["height"],
                       "has_grid": params.get("grid", False), "selection_shown": False,
@@ -68,13 +71,13 @@ def integration_bridge(tmp_path):
             state["history"].append((state["width"], state["height"]))
             if op == "doc.crop":
                 state["width"], state["height"] = params["width"], params["height"]
-            result = {"document_id": "doc-integration", "undo_steps": 1, "undo_command": "Edit"}
+            result = {"document_id": doc_id, "undo_steps": 1, "undo_command": "Edit"}
         elif op == "undo.undo":
             performed = 0
             while state["history"] and performed < params["steps"]:
                 state["width"], state["height"] = state["history"].pop()
                 performed += 1
-            result = {"document_id": "doc-integration", "performed": performed,
+            result = {"document_id": doc_id, "performed": performed,
                       "undo": {"available": bool(state["history"]),
                                "command": "Edit" if state["history"] else "", "text": "Undo "},
                       "redo": {"available": bool(performed), "command": "Edit" if performed else "", "text": "Redo "}}
@@ -110,7 +113,7 @@ def test_batch_keeps_one_document_connection_and_deadline(integration_bridge, op
     calls = state["calls"]
     assert [c["op"] for c in calls] == ["hello", "doc.open" if opening else "doc.info", "filter.create_mask", "doc.export"]
     assert len({c["_connection"] for c in calls}) == len({c["deadline_mono"] for c in calls}) == 1
-    doc = "new-doc" if opening else "doc-integration"
+    doc = "doc-" + "2" * 32 + "-2" if opening else "doc-" + "1" * 32 + "-1"
     assert result["document_id"] == doc and result["completed"] == len(steps)
     assert calls[-2]["params"]["layer"] == "Photo" and result["undo_steps"] == 1
     assert all(c["params"]["document_id"] == doc for c in calls[-2:])
@@ -133,50 +136,52 @@ def test_batch_checks_every_step_before_connecting(integration_bridge):
 
 def test_cli_forwards_export_overwrite_permission(integration_bridge):
     state, run, config, _ = integration_bridge
+    doc = "doc-" + "1" * 32 + "-1"
     path = str(config.parent / "out.png")
     for flags in ((), ("--overwrite",), ("--no-overwrite",), ("--no-fast-png",)):
-        run("file", "+export", "--doc", "doc-integration", "--path", path, *flags)
+        run("file", "+export", "--doc", doc, "--path", path, *flags)
     exports = [call["params"] for call in state["calls"] if call["op"] == "doc.export"]
     assert exports == [
-        {"document_id": "doc-integration", "path": path, "overwrite": False},
-        {"document_id": "doc-integration", "path": path, "overwrite": True},
-        {"document_id": "doc-integration", "path": path, "overwrite": False},
-        {"document_id": "doc-integration", "path": path, "overwrite": False},
+        {"document_id": doc, "path": path, "overwrite": False},
+        {"document_id": doc, "path": path, "overwrite": True},
+        {"document_id": doc, "path": path, "overwrite": False},
+        {"document_id": doc, "path": path, "overwrite": False},
     ]
 
 
 def test_separate_cli_processes_observe_edit_crop_and_undo(integration_bridge, assert_private):
     state, run, config, cache = integration_bridge
+    doc = "doc-" + "1" * 32 + "-1"
     assert run("doctor")["ok"]
     view = run("canvas", "+view")["result"]
     image = Path(view["image_path"])
     assert image.parent == cache / "views"
     assert image.read_bytes() == PNG
     assert_private(image, 0o600)
-    assert view == {"document_id": "doc-integration", "image_path": str(image), "width": 1, "height": 1,
+    assert view == {"document_id": doc, "image_path": str(image), "width": 1, "height": 1,
                     "region": {"x": 0, "y": 0, "width": 19, "height": 11}, "scale": 1 / 19,
                     "scale_x": 1 / 19, "scale_y": 1 / 11, "has_grid": False,
                     "selection_shown": False, "backdrop": "transparent", "layer": None}
-    observed = run("status", "--doc", "doc-integration")["result"]
+    observed = run("status", "--doc", doc)["result"]
     assert observed["document"]["selection"] is None
     assert observed["document"]["active_layer"] == "active"
     assert observed["document"]["layers"][1]["children"][0]["type"] == "selectionmask"
     assert "undo" in observed
-    edited = run("adjust", "+monochrome", "--doc", "doc-integration", "--layer", "active")["result"]
+    edited = run("adjust", "+monochrome", "--doc", doc, "--layer", "active")["result"]
     assert edited["undo_steps"] == 1 and "performed" not in edited
     adjusted = next(message for message in state["calls"] if message["op"] == "filter.create_mask")
-    assert adjusted["params"] == {"document_id": "doc-integration", "layer": "active",
+    assert adjusted["params"] == {"document_id": doc, "layer": "active",
                                   "name": "Monochrome", "use_selection": True}
-    assert run("undo", "+undo", "--doc", "doc-integration")["result"]["performed"] == 1
+    assert run("undo", "+undo", "--doc", doc)["result"]["performed"] == 1
     crop = run("geometry", "+crop", "--x", "1", "--y", "2", "--width", "10", "--height", "7",
-               "--doc", "doc-integration")["result"]
+               "--doc", doc)["result"]
     assert crop["undo_steps"] == 1 and "performed" not in crop
     assert (state["width"], state["height"]) == (10, 7)
-    run("status", "--doc", "doc-integration")
-    undo = run("undo", "+undo", "--doc", "doc-integration", "--steps", "5")["result"]
+    run("status", "--doc", doc)
+    undo = run("undo", "+undo", "--doc", doc, "--steps", "5")["result"]
     assert undo["performed"] == 1 and "undo_steps" not in undo
     assert (state["width"], state["height"]) == (19, 11)
-    assert run("canvas", "+view", "--doc", "doc-integration", "--jq", ".image_path")["result"]
+    assert run("canvas", "+view", "--doc", doc, "--jq", ".image_path")["result"]
     assert image.exists()
     assert all(isinstance(message["deadline_mono"], (int, float)) for message in state["calls"])
     for message in state["calls"]:

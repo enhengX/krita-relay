@@ -13,7 +13,7 @@ from krita_relay_bridge.dispatch import OpError
 from krita_relay_bridge.ops import pixels, recolor
 from krita_relay_bridge.ops.recolor import validate_recolor_pixels
 
-from .fakes import SRGB, FakeDocument, FakeInfoObject, FakeNode, FakeSelection, Selection, make_ops, single_document
+from .fakes import SRGB, FakeDocument, FakeInfoObject, FakeNode, FakeSelection, Selection, make_ops, single_document, write_valid_image
 from .test_cli_bridge_integration import _LocalOpsClient
 
 
@@ -210,9 +210,10 @@ def _export_batch(tmp_path, monkeypatch, capsys, *, styled, unchanged=False, sty
     doc.batchmode = lambda: doc._batch
     doc.setBatchmode = lambda flag: setattr(doc, "_batch", flag)
 
+    written = []
+
     def export(path, info):
-        assert path == str(dest)
-        dest.write_bytes(b"new")
+        written.append(write_valid_image(path, doc.width(), doc.height(), color=0xFF00FF00))
         return True
 
     doc.exportImage = export
@@ -237,13 +238,13 @@ def _export_batch(tmp_path, monkeypatch, capsys, *, styled, unchanged=False, sty
         dict(domain="file", command="+export", params=dict(path=str(dest), overwrite=True)),
     ]
     code = app.main(["batch", "--steps", json.dumps(steps)])
-    return code, json.loads(capsys.readouterr().out), calls, dest.read_bytes(), doc
+    return code, json.loads(capsys.readouterr().out), calls, dest.read_bytes(), doc, written
 
 
 @pytest.mark.usefixtures("exchange")
 @pytest.mark.parametrize("late_style", [None, "source", "result"])
 def test_batch_blocks_risky_export_after_analysis(tmp_path, monkeypatch, capsys, late_style):
-    code, reply, calls, data, doc = _export_batch(
+    code, reply, calls, data, doc, _ = _export_batch(
         tmp_path, monkeypatch, capsys, styled=not late_style, style_during_edit=late_style,
     )
     assert "doc.export" not in calls and data == b"old"
@@ -261,16 +262,16 @@ def test_batch_blocks_risky_export_after_analysis(tmp_path, monkeypatch, capsys,
 
 @pytest.mark.usefixtures("exchange")
 def test_batch_allows_export_after_safe_edit(tmp_path, monkeypatch, capsys):
-    code, reply, calls, data, doc = _export_batch(tmp_path, monkeypatch, capsys, styled=False)
+    code, reply, calls, data, doc, written = _export_batch(tmp_path, monkeypatch, capsys, styled=False)
     assert code == 0 and reply["result"]["completed"] == 3
-    assert calls.count("doc.export") == 1 and data == b"new" and len(doc.stack.done) == 1
+    assert calls.count("doc.export") == 1 and data == written[-1] and len(doc.stack.done) == 1
 
 
 @pytest.mark.usefixtures("exchange")
 def test_batch_allows_export_after_no_change_on_styled_layer(tmp_path, monkeypatch, capsys):
-    code, reply, calls, data, doc = _export_batch(tmp_path, monkeypatch, capsys, styled=True, unchanged=True)
+    code, reply, calls, data, doc, written = _export_batch(tmp_path, monkeypatch, capsys, styled=True, unchanged=True)
     assert code == 0 and reply["result"]["completed"] == 3
-    assert calls.count("doc.export") == 1 and data == b"new"
+    assert calls.count("doc.export") == 1 and data == written[-1]
     assert not doc.stack.done and not {"node.create", "node.create_patch"}.intersection(calls)
     assert reply["result"]["results"][0]["changed_pixels"] == 0
 

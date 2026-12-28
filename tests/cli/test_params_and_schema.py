@@ -150,15 +150,16 @@ def test_schema_list_compact_by_default_and_full_on_flag(capsys):
 
 def test_view_regions_kernel_resolves_norm1000_in_single_render_call():
     calls = []
+    doc_id = "doc-" + "9" * 32 + "-9"
 
     class SheetPeer:
         def call(self, op, params):
             calls.append((op, params))
             if op == "doc.info":
-                return {"document_id": "doc-9", "width": 1000, "height": 2000}
+                return {"document_id": doc_id, "width": 1000, "height": 2000}
             Path(params["out_path"]).write_bytes(b"png")
             return {
-                "document_id": "doc-9", "image_width": 640, "image_height": 360,
+                "document_id": doc_id, "image_width": 640, "image_height": 360,
                 "has_grid": True, "selection_shown": False, "backdrop": "transparent", "layer": None,
                 "panels": [
                     {"label": "Full", "region": {"x": 0, "y": 0, "width": 1000, "height": 2000},
@@ -177,7 +178,7 @@ def test_view_regions_kernel_resolves_norm1000_in_single_render_call():
     }).model_dump()
     result = kernel.execute("canvas", "+view", validated, request_id="r1",
                             deadline_mono=protocol.monotonic() + 5, config=app.load_config(),
-                            options={"doc": "doc-9", "layer": None}, client=SheetPeer())
+                            options={"doc": doc_id, "layer": None}, client=SheetPeer())
     assert [op for op, _ in calls] == ["doc.info", "doc.render"]
     assert calls[1][1]["regions"] == [
         {"x": 0, "y": 0, "width": 1000, "height": 2000, "label": "Full"},
@@ -189,12 +190,14 @@ def test_view_regions_kernel_resolves_norm1000_in_single_render_call():
 
 
 def test_view_regions_rejects_stale_bridge_missing_panels_before_cache_write():
+    doc_id = "doc-" + "9" * 32 + "-9"
+
     class StalePeer:
         def call(self, op, params):
             if op == "doc.info":
-                return {"document_id": "doc-9", "width": 100, "height": 100}
+                return {"document_id": doc_id, "width": 100, "height": 100}
             Path(params["out_path"]).write_bytes(b"png")
-            return {"document_id": "doc-9", "image_width": 100, "image_height": 100}
+            return {"document_id": doc_id, "image_width": 100, "image_height": 100}
 
     validated = lookup("canvas", "+view").model.model_validate({
         "regions": [
@@ -205,7 +208,7 @@ def test_view_regions_rejects_stale_bridge_missing_panels_before_cache_write():
     with pytest.raises(protocol.OpError) as caught:
         kernel.execute("canvas", "+view", validated, request_id="r2",
                        deadline_mono=protocol.monotonic() + 5, config=app.load_config(),
-                       options={"doc": "doc-9", "layer": None}, client=StalePeer())
+                       options={"doc": doc_id, "layer": None}, client=StalePeer())
     assert caught.value.code == protocol.PROTOCOL_MISMATCH
     assert not list((protocol.cache_dir() / "views").iterdir())
 

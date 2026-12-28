@@ -91,7 +91,9 @@ def test_verified_output_digest_is_reused_only_until_live_export(batch, monkeypa
     reply = batch.run()
     assert reply["ok"]
     assert checks == (["node.create_patch", "doc.export"] if export else ["node.create_patch"])
-    assert batch.attempts == ([str(batch.dest)] if export else [])
+    assert len(batch.attempts) == int(export)
+    if export:
+        assert batch.dest.read_bytes() == batch.written[-1]
 
 
 @pytest.mark.parametrize("field", ["digest", "with_export_check"])
@@ -120,4 +122,4 @@ def test_late_request_mutation_cannot_change_verified_export_evidence(batch, mon
     batch.ctx.process_events = events
     reply = batch.run()
     assert changed == [field]
-    assert reply["ok"] and batch.attempts == [str(batch.dest)]
+    assert reply["ok"] and len(batch.attempts) == 1 and batch.dest.read_bytes() == batch.written[-1]

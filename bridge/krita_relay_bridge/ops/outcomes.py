@@ -27,6 +27,9 @@ class WriteResult(dict):
     undo_steps_unknown: bool
 
 
+_UNSET = object()
+
+
 class WriteEffect:
     """Carry the verified prefix of one edit across multiple native actions."""
 
@@ -36,6 +39,8 @@ class WriteEffect:
         self.created = []
         self.first_layer: Attachment | None = None
         self.steps = 0
+        self.last_history = None
+        self.history_conflict = False
         self.pending = self.applied = self.needs_mask = self.history_unknown = False
 
     def __enter__(self):
@@ -78,7 +83,15 @@ def _history(ctx, doc):
 
 def attachment_before(ctx, doc, parent, node, anchor, kind) -> Attachment:
     old = [node_uuid(n) for n in child_nodes(parent)]
-    index = len(old) if anchor is None else old.index(node_uuid(anchor)) + 1
+    if anchor is None:
+        index = len(old)
+    else:
+        anchor_parent = anchor.parentNode()
+        anchor_id = node_uuid(anchor)
+        if anchor_parent is None or node_uuid(anchor_parent) != node_uuid(parent) or anchor_id not in old:
+            raise protocol.OpError(protocol.OPERATION_FAILED,
+                                   "Placement anchor changed before attachment; inspect the layer tree")
+        index = old.index(anchor_id) + 1
     return Attachment(node_uuid(parent), node_uuid(node), old, index, kind, _history(ctx, doc), parent, node)
 
 
@@ -107,6 +120,50 @@ def _matches(snapshot: Attachment, observed, matches):
     return parent is not None and parent == snapshot.parent and node_uuid(parent) == snapshot.parent_id
 
 
+def _expected_add_layer(ctx) -> str:
+    translate = getattr(ctx.app(), "krita_i18nc", None)
+    return translate("(qtundo-format)", "Add Layer") if translate else "Add Layer"
+
+
+def _command_probe(ctx, doc):
+    if undo.active_target_view(ctx.app(), doc) is None:
+        return None
+    try:
+        return ("command", undo.top_command(ctx.app()))
+    except Exception:
+        return None
+
+
+def history_probe(ctx, doc, *, state=_UNSET):
+    current = _history(ctx, doc) if state is _UNSET else state
+    if current is not None:
+        return ("cursor", current)
+    return _command_probe(ctx, doc)
+
+
+def _is_history_conflict(ctx, doc, before, after) -> bool:
+    try:
+        expected = _expected_add_layer(ctx)
+        if not expected:
+            return False
+        if after is not None:
+            if after[1] != expected or after[2] != after[0]:
+                return True
+            if before is not None:
+                if after[0] > before[0] + 1 or after[0] < before[0]:
+                    return True
+                if after[0] == before[0]:
+                    capacity = ctx.undo_capacity(doc) if ctx.undo_capacity is not None else 1
+                    return before[0] < max(before[2], capacity)
+            return False
+        if before is not None:
+            return True
+        probe = _command_probe(ctx, doc)
+        return probe is not None and probe[1] != expected
+    except Exception:
+        return False
+
+
 def _confirmed_add(ctx, doc, before, after):
     if before is None or after is None or after[0] != before[0] + 1 or after[2] != after[0]:
         return False
@@ -116,8 +173,7 @@ def _confirmed_add(ctx, doc, before, after):
         capacity = ctx.undo_capacity(doc) if ctx.undo_capacity is not None else 1
         if after[0] >= max(before[2], capacity):
             return False
-        translate = getattr(ctx.app(), "krita_i18nc", None)
-        expected = translate("(qtundo-format)", "Add Layer") if translate else "Add Layer"
+        expected = _expected_add_layer(ctx)
         return bool(expected) and after[1] == expected
     except Exception:
         return False
@@ -128,6 +184,21 @@ def _live_document(ctx, doc, document_id):
     if actual_id != document_id or current != doc:
         raise protocol.OpError(protocol.DOCUMENT_CLOSED, "Original document changed")
     return current
+
+
+def recheck_history(ctx, doc, effect: WriteEffect, *, phase="recheck_attachments", state=_UNSET):
+    """Stop subsequent writes when history changes between attachment steps."""
+    current = history_probe(ctx, doc, state=state)
+    if effect.last_history is not None and current != effect.last_history:
+        ctx.documents.history.for_document(effect.document_id).mark_unknown()
+        effect.history_unknown = True
+        effect.history_conflict = True
+        effect.phase = phase
+        raise protocol.OpError(
+            protocol.OPERATION_FAILED,
+            f"document {effect.document_id}: history changed during layer initialization. Inspect the document.",
+        )
+    effect.last_history = current
 
 
 def recheck_layer(ctx, doc, effect: WriteEffect, *, lowered=False):
@@ -149,7 +220,10 @@ def verify_attachment(ctx, doc, effect: WriteEffect, snapshot: Attachment, accep
     current = _live_document(ctx, doc, effect.document_id)
     observed, matches = _observe(current, snapshot)
     after = _history(ctx, current)
-    if accepted is False and not matches and observed == snapshot.siblings and snapshot.history == after:
+    clean_reject = (accepted is False and not matches and observed == snapshot.siblings and snapshot.history == after)
+    if clean_reject and snapshot.history is None and after is None and effect.last_history is not None:
+        clean_reject = _command_probe(ctx, current) == effect.last_history
+    if clean_reject:
         effect.pending = False
         raise protocol.OpError(protocol.OPERATION_FAILED, "Krita rejected the attachment")
     if not accepted or not _matches(snapshot, observed, matches):
@@ -162,6 +236,9 @@ def verify_attachment(ctx, doc, effect: WriteEffect, snapshot: Attachment, accep
         effect.steps += 1
     else:
         effect.history_unknown = True
+        if _is_history_conflict(ctx, current, snapshot.history, after):
+            effect.history_conflict = True
+    effect.last_history = history_probe(ctx, current, state=after)
     if effect.phase == "attach_layer":
         effect.first_layer = snapshot
     elif effect.phase == "attach_source_mask":

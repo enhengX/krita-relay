@@ -24,12 +24,63 @@ def _color(obj):
     return [obj.colorModel(), obj.colorDepth(), obj.colorProfile()]
 
 
+def _mask_state(index, child, region, *, include_pixels=True) -> dict:
+    bounds = child.bounds()
+    state = {
+        "index": index,
+        "uuid": node_uuid(child),
+        "kind": child.type(),
+        "visible": child.visible(),
+        "opacity": child.opacity(),
+        "blend": child.blendingMode(),
+        "bounds": [bounds.x(), bounds.y(), bounds.width(), bounds.height()],
+    }
+    position = getattr(child, "position", None)
+    if callable(position):
+        pos = position()
+        state["position"] = [pos.x(), pos.y()]
+    kind = state["kind"]
+    if kind == "transformmask":
+        to_xml = getattr(child, "toXML", None)
+        if callable(to_xml):
+            xml = to_xml()
+            if not isinstance(xml, str):
+                raise OpError(protocol.OPERATION_FAILED, "Incomplete transform mask")
+            state["xml"] = sha256(xml.encode("utf-8")).hexdigest()
+        affine = getattr(child, "finalAffineTransform", None)
+        if callable(affine):
+            t = affine()
+            state["affine"] = [t.m11(), t.m12(), t.m13(), t.m21(), t.m22(), t.m23(), t.m31(), t.m32(), t.m33()]
+    elif kind == "filtermask":
+        flt_getter = getattr(child, "filter", None)
+        if callable(flt_getter):
+            flt = flt_getter()
+            cfg = flt.configuration().properties() if flt is not None else {}
+            encoded = repr((flt.name() if flt is not None else None, sorted(cfg.items())))
+            state["filter"] = sha256(encoded.encode("utf-8")).hexdigest()
+        if include_pixels:
+            weights = child.pixelData(*region)
+            if len(weights) != region[2] * region[3]:
+                raise OpError(protocol.OPERATION_FAILED, "Incomplete existing source mask")
+            state["pixels"] = sha256(weights).hexdigest()
+            del weights
+    elif kind == "transparencymask" and include_pixels:
+        weights = child.pixelData(*region)
+        if len(weights) != region[2] * region[3]:
+            raise OpError(protocol.OPERATION_FAILED, "Incomplete existing source mask")
+        state["pixels"] = sha256(weights).hexdigest()
+        del weights
+    return state
+
+
 def _context(doc_id, doc, node, region):
     layer, color = _props(node), _color(doc)
     parents = []
+    parent_nodes = []
     parent = node.parentNode()
     while parent is not None:
         parents.append(_props(parent))
+        parent_nodes.append(parent)
         parent = parent.parentNode()
     if (not _editable_paint_layer(layer)
             or not parents or parents[-1]["uuid"] != node_uuid(doc.rootNode())
@@ -38,9 +89,20 @@ def _context(doc_id, doc, node, region):
         raise OpError(protocol.UNSUPPORTED_OPERATION,
                       "Choose a visible editable RGBA U8/U16 paint layer at full opacity "
                       "with Normal blending and Inherit Alpha off")
+    for child in child_nodes(node):
+        if child.type() in ("transformmask", "colorizemask") and child.visible():
+            raise OpError(protocol.UNSUPPORTED_OPERATION,
+                          "Disable or apply transform or colorize masks on the source layer before recoloring")
+    parent_masks = [
+        _mask_state(index, child, region, include_pixels=True)
+        for group in parent_nodes[:-1]
+        for index, child in enumerate(
+            c for c in child_nodes(group) if c.type().endswith("mask") and c.type() != "selectionmask"
+        )
+    ]
     return {"document_id": doc_id, "layer_uuid": layer["uuid"], "layer": layer,
-            "parents": parents, "frame": doc.currentTime(), "canvas": [doc.width(), doc.height()],
-            "color": color, "region": list(region)}
+            "parents": parents, "parent_masks": parent_masks, "frame": doc.currentTime(),
+            "canvas": [doc.width(), doc.height()], "color": color, "region": list(region)}
 
 
 def selection_geometry(selection):
@@ -55,6 +117,11 @@ def selection_geometry(selection):
 
 def capture_guard(doc_id, doc, node, region, data, selection_data, *, crop_geometry=None) -> dict:
     state = _context(doc_id, doc, node, region)
+    state["source_masks"] = [
+        _mask_state(index, child, region, include_pixels=False)
+        for index, child in enumerate(child_nodes(node))
+        if child.type() != "transparencymask"
+    ]
     area = region[2] * region[3]
     if len(data) != area * (4 if state["color"][1] == "U8" else 8):
         raise OpError(protocol.OPERATION_FAILED, "Incomplete source projection")
@@ -186,18 +253,8 @@ def _projection_digest(source, area):
 
 
 def _existing_masks(children, region):
-    """Record older transparency masks independently of the newly hidden pixels."""
-    states = []
-    for index, child in enumerate(children):
-        if child.type() != "transparencymask":
-            continue
-        weights = child.pixelData(*region)
-        if len(weights) != region[2] * region[3]:
-            raise OpError(protocol.OPERATION_FAILED, "Incomplete existing source mask")
-        states.append((index, node_uuid(child), child.visible(), child.opacity(),
-                       child.blendingMode(), sha256(weights).digest()))
-        del weights
-    return states
+    """Record every older source child node independently of the newly hidden pixels."""
+    return [_mask_state(index, child, region, include_pixels=True) for index, child in enumerate(children)]
 
 
 def source_pixels_digest(source, region):
@@ -255,6 +312,237 @@ def export_layers(doc_id, doc, check, area, newer, *, offset, masks):
     except _Changed:
         raise OpError(protocol.STALE_SOURCE, "Recolor changed before export") from None
     return source, result
+
+
+def verify_composite_checks(doc_id, doc, checks, deadline_mono=None):
+    """Verify every tracked recolor patch and scan document-wide risks once."""
+    from .pixels import pixel_format, pixel_size, rect
+    from .recolor import document_risks, layer_risks
+
+    if not isinstance(checks, list) or not checks:
+        raise ValueError("Expected non-empty recolor checks")
+    # Each patch is inserted directly above its source. Validate the
+    # newest first so every intervening layer and mask is accounted for.
+    verified = {}
+    inserted = {}
+    entries = []
+    for check in reversed(checks):
+        if deadline_mono is not None:
+            protocol.remaining(deadline_mono)
+        x, y, w, h = check["area"]
+        area = rect(dict(x=x, y=y, width=w, height=h))
+        if min(x, y) < -(2**31) or max(x + w - 1, y + h - 1) >= 2**31:
+            raise ValueError
+        pixel_size(w, h, pixel_format(doc)["bytes_per_pixel"])
+        src, dst = check["source"], check["result"]
+        newer = verified.setdefault(src, [])
+        # A later operation can use this result as its source. Only its
+        # already verified masks are allowed as children of the result.
+        masks = tuple(c["mask"] for c in reversed(verified.get(dst, ())) if c["mask"] is not None)
+        offset = inserted.get(src, 0)
+        newer_masks = sum(other["mask"] is not None for other in newer)
+        source, result = export_layers(doc_id, doc, check, area, newer, offset=offset, masks=masks)
+        if any(layer_risks(source, result)):
+            raise ValueError
+        newer.append(check)
+        entries.append((check, source, result, area, newer_masks))
+        # Count the result and every patch inserted above it by its
+        # dependents when looking up an earlier sibling on this source.
+        inserted[src] = offset + 1 + inserted.get(dst, 0)
+    # Reads above never pump events. Inspect document-wide clones and
+    # filters once per attempt, including after a retry's event pump.
+    if deadline_mono is not None:
+        protocol.remaining(deadline_mono)
+    if any(document_risks(doc)):
+        raise ValueError
+    if deadline_mono is not None:
+        protocol.remaining(deadline_mono)
+    entries.reverse()
+    return entries
+
+
+_DIGEST_CHUNK_PIXELS = 16384
+
+
+def _visible_projection_digest(data, depth) -> str:
+    """Hash projection pixels while zeroing RGB where alpha is zero (Krita may rewrite hidden RGB)."""
+    bpp = 4 if depth == "U8" else 8
+    view = memoryview(data).cast("B")
+    step = _DIGEST_CHUNK_PIXELS * bpp
+    zero = bytes(step)
+    hasher = sha256()
+    for off in range(0, len(view), step):
+        chunk = view[off:off + step]
+        if bpp == 4:
+            alpha = chunk[3::4].tobytes()
+            if b"\x00" not in alpha:
+                hasher.update(chunk)
+                continue
+            if alpha.count(0) == len(alpha):
+                hasher.update(zero[:len(chunk)])
+                continue
+            buf = bytearray(chunk)
+            for i, a in enumerate(alpha):
+                if a == 0:
+                    j = i * 4
+                    buf[j:j + 4] = b"\x00\x00\x00\x00"
+            hasher.update(buf)
+        else:
+            lo = chunk[6::8].tobytes()
+            hi = chunk[7::8].tobytes()
+            if b"\x00" not in lo or b"\x00" not in hi:
+                hasher.update(chunk)
+                continue
+            if lo.count(0) == len(lo) and hi.count(0) == len(hi):
+                hasher.update(zero[:len(chunk)])
+                continue
+            buf = bytearray(chunk)
+            for i in range(len(lo)):
+                if not (lo[i] or hi[i]):
+                    j = i * 8
+                    buf[j:j + 8] = b"\x00\x00\x00\x00\x00\x00\x00\x00"
+            hasher.update(buf)
+    return hasher.hexdigest()
+
+
+def _other_masks(source, region, tracked_masks):
+    """Snapshot source children not tracked as batch recolor masks over region."""
+    items = []
+    for child in child_nodes(source):
+        uid = node_uuid(child)
+        if uid in tracked_masks:
+            continue
+        kind = child.type()
+        pixel_digest = None
+        if kind == "transparencymask":
+            weights = bytes(child.pixelData(*region))
+            if len(weights) != region[2] * region[3]:
+                raise ValueError("Incomplete untracked mask")
+            pixel_digest = sha256(weights).hexdigest()
+        items.append((uid, kind, child.visible(), child.opacity(), child.blendingMode(), pixel_digest))
+    return items
+
+
+def prepare_geometry_checks(doc_id, doc, checks, kind, rect_xywh):
+    """Validate patches before crop/resize_canvas and compute expected post-op digests."""
+    try:
+        entries = verify_composite_checks(doc_id, doc, checks)
+        tracked_masks = {c["mask"] for c in checks if c["mask"] is not None}
+        rx, ry, rw, rh = rect_xywh
+        prepared = []
+        for check, source, result, area, newer_masks in entries:
+            ax, ay, aw, ah = area
+            if kind == "resize_canvas":
+                sub = area
+                new_area = [ax - rx, ay - ry, aw, ah]
+                ctx_state = dict(check["context"], canvas=[rw, rh], region=new_area)
+            else:
+                left, top = max(ax, rx), max(ay, ry)
+                right, bottom = min(ax + aw, rx + rw), min(ay + ah, ry + rh)
+                if left >= right or top >= bottom:
+                    prepared.append(dict(check=check, empty=True))
+                    continue
+                sub = (left, top, right - left, bottom - top)
+                new_area = [left - rx, top - ry, right - left, bottom - top]
+            depth = source.colorDepth()
+            bpp = 4 if depth == "U8" else 8
+            expected_bytes = sub[2] * sub[3] * bpp
+            raw_src = source.pixelData(*sub)
+            raw_proj = source.projectionPixelData(*sub)
+            if len(raw_src) != expected_bytes or len(raw_proj) != expected_bytes:
+                raise ValueError("Incomplete pre-geometry source pixels")
+            raw_source = sha256(raw_src).hexdigest()
+            vis_proj = _visible_projection_digest(raw_proj, depth)
+            other_masks = _other_masks(source, sub, tracked_masks)
+            if sub == area:
+                pixels_digest, mask_digest = check["pixels"], check["mask_pixels"]
+                if kind == "crop":
+                    ctx_state = dict(check["context"], canvas=[rw, rh], region=new_area)
+            else:
+                raw_res = result.pixelData(*sub)
+                if len(raw_res) != expected_bytes:
+                    raise ValueError("Incomplete pre-crop pixels")
+                pixels_digest = sha256(raw_res).hexdigest()
+                if check["mask"] is None:
+                    mask_digest = sha256(b"").hexdigest()
+                else:
+                    # verify_composite_checks already proved the mask is white outside area.
+                    # Read sub directly before crop; finish_geometry_checks checks the cropped exterior.
+                    mask_node = child_nodes(source)[-1 - newer_masks]
+                    raw_mask = bytes(mask_node.pixelData(*sub))
+                    if len(raw_mask) != sub[2] * sub[3]:
+                        raise ValueError("Incomplete pre-crop mask")
+                    mask_digest = sha256(raw_mask).hexdigest()
+                ctx_state = _context(doc_id, doc, source, sub)
+                ctx_state.update(canvas=[rw, rh], region=new_area)
+            prepared.append(dict(check=check, empty=False, new_area=new_area, context=ctx_state,
+                                 depth=depth, raw_source=raw_source, vis_proj=vis_proj,
+                                 other_masks=other_masks, pixels=pixels_digest, mask_pixels=mask_digest))
+        return prepared
+    except (OpError, AttributeError, KeyError, TypeError, RuntimeError, ValueError, OverflowError) as exc:
+        code = protocol.TIMEOUT if isinstance(exc, OpError) and exc.code == protocol.TIMEOUT else protocol.OPERATION_FAILED
+        raise OpError(code, "Geometry step stopped because recolor verification failed. Inspect the composite.",
+                      details=protocol.write_details(None, fallback="not_applied", phase="check_composite",
+                                                     document_id=doc_id)) from None
+
+
+def finish_geometry_checks(ctx, doc_id, doc, prepared, expected_size, before_history, expected_cmd):
+    """Re-verify every tracked patch after crop/resize_canvas; return None on any doubt."""
+    from .recolor import document_risks, layer_risks
+    from .undo import native_history
+
+    try:
+        if (doc.width(), doc.height()) != expected_size:
+            return None
+        if before_history is not None:
+            after_history = native_history(ctx.app(), doc)
+            if after_history is None or after_history[2] != after_history[0] or after_history[0] != before_history[0] + 1:
+                return None
+            translate = getattr(ctx.app(), "krita_i18nc", None)
+            localized = translate("(qtundo-format)", expected_cmd) if translate else expected_cmd
+            if after_history[1] and after_history[1] != localized:
+                return None
+        tracked_masks = {item["check"]["mask"] for item in prepared if item["check"]["mask"] is not None}
+        updated = []
+        empties = []
+        for item in prepared:
+            if item["empty"]:
+                empties.append(item["check"])
+                continue
+            check = item["check"]
+            source = find_node(doc, check["source"])
+            if node_uuid(source) != check["source"] or source.colorDepth() != item["depth"]:
+                return None
+            new_area = item["new_area"]
+            expected_bytes = new_area[2] * new_area[3] * (4 if item["depth"] == "U8" else 8)
+            live_src = source.pixelData(*new_area)
+            if len(live_src) != expected_bytes or sha256(live_src).hexdigest() != item["raw_source"]:
+                return None
+            if _other_masks(source, new_area, tracked_masks) != item["other_masks"]:
+                return None
+            live_proj = source.projectionPixelData(*new_area)
+            if len(live_proj) != expected_bytes or _visible_projection_digest(live_proj, item["depth"]) != item["vis_proj"]:
+                return None
+            updated.append(dict(check, area=new_area, context=item["context"],
+                                projection=sha256(live_proj).hexdigest(), pixels=item["pixels"],
+                                mask_pixels=item["mask_pixels"]))
+        for check in empties:
+            source = find_node(doc, check["source"])
+            result = find_node(doc, check["result"])
+            if node_uuid(source) != check["source"] or node_uuid(result) != check["result"]:
+                return None
+            bounds = result.bounds()
+            if bounds.width() != 0 or bounds.height() != 0:
+                return None
+            if any(layer_risks(source, result)):
+                return None
+        if updated:
+            verify_composite_checks(doc_id, doc, updated)
+        elif any(document_risks(doc)):
+            return None
+        return updated
+    except Exception:
+        return None
 
 
 def _recheck_error(guard, phase, code=protocol.STALE_SOURCE):

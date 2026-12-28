@@ -7,7 +7,7 @@ from PyQt5.QtGui import QImage
 
 from krita_relay_bridge import protocol
 from krita_relay_bridge.dispatch import OpError
-from .fakes import FakeDocument, FakeInfoObject, make_ops, single_document
+from .fakes import FakeDocument, FakeInfoObject, make_ops, single_document, write_valid_image
 
 
 def open_app(opened):
@@ -98,16 +98,17 @@ def test_export_restores_batch_and_preserves_source_path(tmp_path, export_doc, e
         if isinstance(exported, Exception):
             raise exported
         if exported:
-            Path(path).write_bytes(b"finished")
+            written.append(write_valid_image(path, doc.width(), doc.height()))
         return exported
 
+    written = []
     doc.exportImage = export
     op = make_ops(single_document(doc))["doc.export"]
     original = doc.fileName()
     path = str(tmp_path / "result.png")
     if exported is True:
         assert op({"path": path})["undo_steps"] == 0
-        assert Path(path).read_bytes() == b"finished"
+        assert Path(path).read_bytes() == written[0]
         assert not caplog.records
     else:
         with pytest.raises(OpError) as error:
@@ -166,7 +167,7 @@ def test_retry_exports_only_the_original_document(tmp_path, export_doc, extensio
         calls.append(info)
         if len(calls) == 1:
             return False
-        Path(path).write_bytes(b"ok")
+        written.append(write_valid_image(path, doc.width(), doc.height()))
         return True
 
     def switch_active():
@@ -174,9 +175,10 @@ def test_retry_exports_only_the_original_document(tmp_path, export_doc, extensio
         app.activeDocument = lambda: FakeDocument("other.png")
         params["fast_png"] = not flags.get("fast_png", False)
 
+    written = []
     doc.exportImage = export
     result = make_ops(app, switch_active)["doc.export"](params)
-    assert target.read_bytes() == b"ok" and not doc.batchmode()
+    assert target.read_bytes() == written[0] and not doc.batchmode()
     assert len(calls) == 2 and calls[0] is not calls[1]
     expected = [("compression", 1)] if flags.get("fast_png") else []
     assert [info.calls for info in calls] == [expected, expected]
@@ -220,7 +222,7 @@ def test_retry_stops_if_unsafe(tmp_path, export_doc, change, monkeypatch, caplog
     if change == "expired":
         assert error.value.details["outcome"] == "not_applied"
     assert len(calls) == 1 and not doc.batchmode()
-    assert (calls[0] == str(target)) == (change == "existing")
+    assert calls[0] != str(target) and Path(calls[0]).parent.parent == tmp_path
     assert caplog.records[-1].levelname == "ERROR" and target.name not in caplog.text
     contents = {"existing": b"original", "partial": b"partial", "created": b"external"}
     if change in contents:
@@ -295,7 +297,7 @@ def test_expired_staged_export_never_publishes(tmp_path, export_doc, monkeypatch
         calls.append(path)
         if len(calls) < attempt:
             return False
-        Path(path).write_bytes(b"staged")
+        write_valid_image(path, export_doc.width(), export_doc.height())
         clock = 3
         return True
 
@@ -310,26 +312,33 @@ def test_expired_staged_export_never_publishes(tmp_path, export_doc, monkeypatch
     assert not list(tmp_path.iterdir())
 
 
-def test_completed_direct_overwrite_is_not_reported_as_unapplied(tmp_path, export_doc, monkeypatch):
+def test_completed_staged_overwrite_is_not_reported_as_unapplied(tmp_path, export_doc, monkeypatch):
     target = tmp_path / "photo.png"
     target.write_bytes(b"original")
     clock = 1
+    written = []
     monkeypatch.setattr(protocol, "monotonic", lambda: clock)
 
     def export(path, info):
         nonlocal clock
-        Path(path).write_bytes(b"finished")
+        written.append(write_valid_image(path, export_doc.width(), export_doc.height()))
         clock = 3
         return True
 
     export_doc.exportImage = export
     op = make_ops(single_document(export_doc))["doc.export"]
-    assert op({"path": str(target), "overwrite": True}, deadline_mono=2)["path"] == str(target)
-    assert target.read_bytes() == b"finished" and not export_doc.batchmode()
+    with pytest.raises(OpError) as error:
+        op({"path": str(target), "overwrite": True}, deadline_mono=2)
+    assert error.value.code == protocol.TIMEOUT
+    assert error.value.details["phase"] == "publish_export"
+    assert error.value.details["outcome"] == "not_applied"
+    assert target.read_bytes() == b"original" and not export_doc.batchmode()
+    assert len(written) == 1 and list(tmp_path.iterdir()) == [target]
 
 
-def test_partial_direct_write_is_not_reported_as_an_unapplied_retry(tmp_path, export_doc, monkeypatch):
+def test_partial_staged_write_is_not_retried_and_keeps_original(tmp_path, export_doc, monkeypatch):
     target = tmp_path / "photo.png"
+    target.write_bytes(b"original")
     clock = 1
     monkeypatch.setattr(protocol, "monotonic", lambda: clock)
 
@@ -344,8 +353,9 @@ def test_partial_direct_write_is_not_reported_as_an_unapplied_retry(tmp_path, ex
     with pytest.raises(OpError) as error:
         op({"path": str(target), "overwrite": True}, deadline_mono=2)
     assert error.value.code == protocol.OPERATION_FAILED
-    assert (error.value.details or {}).get("outcome") != "not_applied"
-    assert target.read_bytes() == b"partial" and export_doc.wait_calls == 0
+    assert error.value.details["outcome"] == "not_applied"
+    assert target.read_bytes() == b"original" and export_doc.wait_calls == 0
+    assert list(tmp_path.iterdir()) == [target]
 
 
 @pytest.mark.parametrize("attempt", [1, 2])
@@ -370,7 +380,7 @@ def test_no_overwrite_survives_destination_race(
             return False
         if when == "native":
             target.write_bytes(b"foreign")
-        Path(path).write_bytes(b"new")
+        write_valid_image(path, export_doc.width(), export_doc.height())
         return True
 
     def race_at_publication(src, dst, *args, **kwargs):
@@ -430,11 +440,14 @@ def export_op(export_doc):
 
     def export(path, info):
         assert doc.batchmode()
-        Path(path).write_bytes(b"exported")
+        written.append(write_valid_image(path, doc.width(), doc.height()))
         return True
 
+    written = []
     doc.exportImage = export
-    return make_ops(single_document(doc))["doc.export"]
+    op = make_ops(single_document(doc))["doc.export"]
+    op._written = written
+    return op
 
 
 @pytest.mark.parametrize("dangling_symlink", [False, True])
@@ -462,7 +475,7 @@ def test_export_overwrite_is_explicit_and_has_no_undo_step(export_op, tmp_path):
     output.write_bytes(b"original")
     result = export_op({"path": str(output), "overwrite": True})
     assert result["undo_steps"] == 0 and result["undo_command"] is None
-    assert output.read_bytes() == b"exported"
+    assert output.read_bytes() == export_op._written[-1]
 
 
 def test_export_rejects_non_boolean_overwrite(export_op, tmp_path):
@@ -481,7 +494,7 @@ def test_export_normalizes_private_0600_mode_to_umask_or_prior_mode(tmp_path, ex
     doc = export_doc
 
     def private_export(path, info):
-        Path(path).write_bytes(b"exported")
+        write_valid_image(path, doc.width(), doc.height())
         os.chmod(path, 0o600)
         return True
 

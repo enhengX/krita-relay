@@ -98,6 +98,8 @@ Windows 默认插件目录为 `%APPDATA%\krita\pykrita`。若更改过资源目�
 
 要加快 PNG 导出，可运行 `krita-relay file +export --path "C:\Images\result.png" --fast-png`。批量操作时，在对应导出步骤的 `params` 里加上 `"fast_png": true`。该选项使用 1 级无损压缩，文件可能变大，节省的时间取决于图像内容。省略时沿用 Krita 默认设置。若插件不支持 `fast_png_v1`，请运行 `krita-relay bridge install` 并重启 Krita。
 
+导出（含 `--overwrite` 覆盖模式）会先写入同目录临时文件，校验 PNG/JPEG 结构与画布尺寸后再原子发布。批处理在换色后接着导出时，支持搭配 `geometry +crop` 和 `geometry +resize-canvas` 复核补丁（需插件支持 `recolor_geometry_v1`）；`+scale` 和 `+orient` 请放在换色前，或在检查合成图后单独导出。
+
 <details>
 <summary>展开编辑命令</summary>
 

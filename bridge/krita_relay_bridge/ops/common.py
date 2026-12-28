@@ -204,6 +204,9 @@ def _lower_to_bottom(ctx, doc_id, doc, node, parent, anchor, deadline, capacity_
         if action is None or not action.isEnabled():
             raise OpError(protocol.OPERATION_FAILED,
                           f"document {doc_id}: move_layer_down unavailable; 1 confirmed step")
+        if not (at_index(anchor, parent, 0) and at_index(node, parent, 1)):
+            raise OpError(protocol.OPERATION_FAILED,
+                          f"document {doc_id}: layer position changed before move_layer_down; 1 confirmed step")
 
         def position_matches():
             return at_index(node, parent, 0) and at_index(anchor, parent, 1)
@@ -219,12 +222,17 @@ def _lower_to_bottom(ctx, doc_id, doc, node, parent, anchor, deadline, capacity_
 
 def insert_node(ctx, doc_id, doc, placement, make_node, *, deadline_mono=None,
                 restore_active=False, after_add=None, effect=None, expected_type="paintlayer", before_add=None, **extra):
-    from .outcomes import WriteEffect, attachment_before, recheck_layer, verify_attachment
+    from .outcomes import WriteEffect, attachment_before, recheck_history, recheck_layer, verify_attachment
     from .undo import (check_deadline, document_in_front, move_baseline, move_deadline,
                        require_single_view, sync_active_view)
 
     parent, anchor, needs_lower = placement
     app = ctx.app()
+
+    def _require_bottom_anchor():
+        if not ancestors_unlocked(parent) or not at_index(anchor, parent, 0):
+            raise OpError(protocol.OPERATION_FAILED,
+                          f"document {doc_id}: bottom anchor changed before attachment; inspect the layer tree")
 
     def add():
         node = make_node(parent)
@@ -232,6 +240,8 @@ def insert_node(ctx, doc_id, doc, placement, make_node, *, deadline_mono=None,
             raise OpError(protocol.OPERATION_FAILED, "Krita could not create the layer")
         if before_add is not None:
             before_add()
+        if needs_lower:
+            _require_bottom_anchor()
         snapshot = attachment_before(ctx, doc, parent, node, anchor, expected_type)
         check_deadline(deadline_mono, doc_id, 0)
         effect.begin("attach_layer")
@@ -246,6 +256,8 @@ def insert_node(ctx, doc_id, doc, placement, make_node, *, deadline_mono=None,
             # setActiveNode and initialization can synchronously dispatch edits.
             recheck_layer(ctx, doc, effect)
         effect.applied = not (needs_lower or effect.needs_mask)
+        if after_add is not None:
+            recheck_history(ctx, doc, effect)
         effect.phase = "finish_layer"
         check_deadline(deadline_mono, doc_id, effect.steps)
         return node, step
@@ -258,6 +270,7 @@ def insert_node(ctx, doc_id, doc, placement, make_node, *, deadline_mono=None,
         require_single_view(app, doc)
         deadline = move_deadline(deadline_mono)
         with document_in_front(app, doc, ctx.process_events, sync_current=True):
+            _require_bottom_anchor()
             _, capacity_floor = move_baseline(ctx, doc_id, doc, deadline, 1, preceding_writes=1)
             selection = selected_nodes(app, doc)
             previous = selection[0] if len(selection) == 1 else doc.activeNode()
@@ -278,6 +291,7 @@ def insert_node(ctx, doc_id, doc, placement, make_node, *, deadline_mono=None,
 
 def write_result(ctx, doc_id: str, doc, steps: int, *, edited=True, verify=None, **extra) -> dict:
     """Wait for Krita completion and report undo step count, top command name, and canvas size."""
+    from .outcomes import WriteResult
     from .undo import document_in_front, native_history, safe_fingerprint, top_command
 
     doc.waitForDone()
@@ -287,6 +301,10 @@ def write_result(ctx, doc_id: str, doc, steps: int, *, edited=True, verify=None,
     result = {"document_id": doc_id, "undo_steps": steps}
     if not steps:
         result["undo_command"] = None
+        answer = WriteResult({**result, "width": doc.width(), "height": doc.height(), **extra})
+        answer.confirmed_undo_steps = 0
+        answer.undo_steps_unknown = False
+        return answer
     else:
         try:
             with document_in_front(app, doc, ctx.process_events, sync_on_switch=edited):
@@ -303,6 +321,7 @@ def write_result(ctx, doc_id: str, doc, steps: int, *, edited=True, verify=None,
         if verify is not None:
             native = verify()
             if native is None:
+                result["undo_command"] = None
                 ctx.documents.history.for_document(doc_id).mark_unknown()
                 return {**result, "width": doc.width(), "height": doc.height(), **extra}
             result["undo_command"] = native[1]

@@ -177,6 +177,15 @@ def layer_risks(source, result):
             yield "style_unknown"
         elif style():
             yield "style"
+        animated = getattr(layer, "animated", None)
+        if callable(animated) and animated():
+            yield "animated"
+        for child in child_nodes(layer):
+            kind = child.type()
+            if kind == "transformmask":
+                yield "transform"
+            elif kind == "colorizemask":
+                yield "colorize"
 
 
 def composite_risks(doc, source, result=None):

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Recolor history and view-switch hardening: switching documents or windows while restoring the active layer after recolor now reports unknown undo history and blocks same-batch export without switching back or undoing user strokes.
+- History continuity checks now cover initial layer activation and gaps between attachments. Foreign edits stop subsequent mask attachment and export, and unverified attachment results no longer claim a foreign command as `undo_command`.
+- Transform and colorize masks: visible `transformmask` or `colorizemask` nodes on a recolor source are rejected before the first write. Hidden source masks and parent-group masks are snapshotted across attachments and flagged in `composite_risks` (`transform` / `colorize`), blocking same-batch export.
+- Animated source or ancestor group layers are now flagged in `composite_risks` (`animated`) to prevent silent cross-frame occlusion during same-batch export.
+- Bottom insertion anchors are re-verified after switching a background document to the front and again immediately before `move_layer_down`, preventing misplaced inserts and stray `Lower Nodes` history entries.
+- Recolor batches now advertise `recolor_geometry_v1` to verify and carry patch evidence through `geometry +crop` and `geometry +resize-canvas` before exporting. Resampling/transforming geometry (`+scale`, `+orient`) between recolor and export is rejected before the first write.
+- Document ID binding now strictly validates `doc.info` summaries and first-step `doc.open` responses against the canonical `protocol.DOCUMENT_ID` format, preventing cross-document binding to filenames from malformed responses.
+- Export reliability: `doc.export` and `doc.open` report `not_applied` on pre-write rejections, `applied` with `phase="cleanup"` on post-publish staging cleanup errors, and zero-step undo evidence on success (`write_result` also reports zero-step evidence for no-op edits). Both new and `--overwrite` exports stage to a temporary sibling file, verify PNG (signature, chunk structure/CRC, IHDR dimensions/format, contiguous IDAT/zlib header, IEND, no trailing bytes) or JPEG (SOI, SOF dimensions/format, SOS, trailing EOI) integrity before atomic replacement, and never retry after a reported success.
 - Reduced CLI startup work for status, document-coordinate pixel samples, sample-only batches, file exports, undo and redo. Repeated schema queries reuse a template and still reflect the current configuration.
 
 - Added `file +export --fast-png` and batch `fast_png: true` for optional lossless PNG compression at level 1. Files may be larger. The CLI checks for Bridge support before starting the batch. Default exports are unchanged.

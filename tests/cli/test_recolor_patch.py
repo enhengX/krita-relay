@@ -198,7 +198,7 @@ def test_inconsistent_mask_request_is_rejected_before_write(tmp_path, options):
 def test_later_recolors_cannot_clear_pending_composite_check(monkeypatch, first):
     client = SimpleNamespace(
         handshake=lambda: {"features": ["source_guard_v1", "local_recolor_v2", "recolor_export_v1"]},
-        call=lambda op, params: {"document_id": "doc"},
+        call=lambda op, params: {"document_id": "doc-" + "a" * 32 + "-1"},
     )
     edits = [
         dict(changed_pixels=1, **first),

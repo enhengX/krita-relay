@@ -25,7 +25,16 @@ python -m pytest -q --runxfail tests/plugin/test_source_guard_regressions.py tes
 python -m pytest -q --runxfail tests/cli/test_recolor_patch.py tests/cli/test_recolor_precision.py tests/cli/test_recolor_native.py tests/cli/test_recolor_selected.py
 python -m pytest -q --runxfail tests/plugin/test_local_recolor_regressions.py tests/plugin/test_recolor_final_state.py
 python -m pytest -q --runxfail tests/plugin/test_recolor_extent.py tests/plugin/test_recolor_active_node.py tests/plugin/test_recolor_integrity.py tests/plugin/test_file_ops.py tests/cli/test_hue_tolerance.py
+python -m pytest -q --runxfail tests/plugin/test_transform_mask_guard.py tests/plugin/test_recolor_geometry_batch.py tests/plugin/test_export_reliability.py
 ```
+
+These newer suites also cover:
+
+- Losing the target document/window during post-recolor layer restoration, strokes delivered during initial `setActiveNode`, foreign edits during attachment event pumps (never claiming foreign `undo_command`), no-cursor detection, and capacity eviction controls.
+- Transform and colorize masks (visible source rejection, hidden source state drift, parent-group mask risk flags and drift, unrelated sibling control).
+- Bottom and `below`-bottom anchor drift before attachment and before `move_layer_down`, plus canonical `document_id` validation on `doc.info` summaries and `doc.open`.
+- `recolor` + `crop` / `resize-canvas` + `export` verification (`recolor_geometry_v1`), pre-flight rejection of `scale` / `orient` between recolor and export, and external crop blocking.
+- Export staging for both new and `--overwrite` exports, full PNG/JPEG structural and dimension verification without retrying reported successes, directory-target rejection, `not_applied` pre-write rejections, `applied` + `cleanup` post-publish cleanup errors, and zero-step undo evidence on `doc.open`, `doc.export`, and no-op edits.
 
 Check U8 and U16 output byte for byte against the floating-point reference. Include soft selections, transparent pixels, narrow patches that skip source columns between rows, and images wider than a processing block.
 

@@ -8,6 +8,7 @@ from ..dispatch import OpError
 from ..qt_compat import QByteArray
 from .common import edit_without_selection, write_result
 from .selection import selection_default_pixel
+from .source_guard import finish_geometry_checks, prepare_geometry_checks
 from .undo import active_target_view, document_in_front, native_history, sync_active_view
 
 LIMIT = 100_000  # upper bound on dimensions and offsets to reject bogus inputs
@@ -69,22 +70,50 @@ def ops(ctx) -> dict:
             raise OpError(protocol.INVALID_PARAMS,
                           f"crop rectangle {x},{y} {w}x{h} must lie inside the "
                           f"{doc.width()}x{doc.height()} canvas")
+        checks = params.get("recolor_checks")
+        if checks is not None:
+            prepared = prepare_geometry_checks(doc_id, doc, checks, "crop", (x, y, w, h))
         if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
-            return write_result(ctx, doc_id, doc, 0, edited=False)
+            res = write_result(ctx, doc_id, doc, 0, edited=False)
+            if checks is not None:
+                res["export_checks"] = checks
+            return res
+        before_history = native_history(ctx.app(), doc) if checks is not None else None
         sync_active_view(ctx.app())
         doc.crop(x, y, w, h)
-        return write_result(ctx, doc_id, doc, 1)
+        if checks is not None:
+            doc.refreshProjection()
+        res = write_result(ctx, doc_id, doc, 1)
+        if checks is not None:
+            updated = finish_geometry_checks(ctx, doc_id, doc, prepared, (w, h), before_history, "Crop Image")
+            if updated is not None:
+                res["export_checks"] = updated
+        return res
 
     def resize_canvas(params):
         x, y, w, h = _rect(params)
         _target_size(w, h)
         doc_id, doc = ctx.documents.resolve(params.get("document_id"))
+        checks = params.get("recolor_checks")
+        if checks is not None:
+            prepared = prepare_geometry_checks(doc_id, doc, checks, "resize_canvas", (x, y, w, h))
         if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
             # KisImage::resizeImageImpl returns early without pushing undo when the rect is unchanged
-            return write_result(ctx, doc_id, doc, 0, edited=False, note=f"canvas already {w}x{h}; nothing changed")
+            res = write_result(ctx, doc_id, doc, 0, edited=False, note=f"canvas already {w}x{h}; nothing changed")
+            if checks is not None:
+                res["export_checks"] = checks
+            return res
+        before_history = native_history(ctx.app(), doc) if checks is not None else None
         sync_active_view(ctx.app())
         doc.resizeImage(x, y, w, h)
-        return write_result(ctx, doc_id, doc, 1)
+        if checks is not None:
+            doc.refreshProjection()
+        res = write_result(ctx, doc_id, doc, 1)
+        if checks is not None:
+            updated = finish_geometry_checks(ctx, doc_id, doc, prepared, (w, h), before_history, "Resize Image")
+            if updated is not None:
+                res["export_checks"] = updated
+        return res
 
     def scale(params):
         w, h = _int(params, "width", 1), _int(params, "height", 1)

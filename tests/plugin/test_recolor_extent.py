@@ -65,7 +65,7 @@ def test_second_attachment_checks_raw_source_and_selection(batch, change):
     reply = batch.run()
     assert len(source.childNodes()) == 1
     if change == "unchanged":
-        assert reply["ok"] and batch.dest.read_bytes() == b"new"
+        assert reply["ok"] and batch.dest.read_bytes() == batch.written[-1]
     else:
         _failed(batch, reply, 1)
 
@@ -115,7 +115,7 @@ def test_second_attachment_rechecks_existing_transparency_masks(batch, change):
     reply = batch.run()
     assert len(activated) == 1
     if change == "unchanged":
-        assert reply["ok"] and batch.dest.read_bytes() == b"new"
+        assert reply["ok"] and batch.dest.read_bytes() == batch.written[-1]
         assert old.source.pixel_reads.count((-2, -1, 2, 1)) >= 2
     else:
         _failed(batch, reply, 1)

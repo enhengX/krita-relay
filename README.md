@@ -98,6 +98,8 @@ Batch `completed`, `results` and `undo_steps` cover completed steps only. `confi
 
 For faster PNG export, use `krita-relay file +export --path /absolute/result.png --fast-png`. In a batch, set `"fast_png": true` in that export step's `params`. Compression level 1 is lossless and may produce larger files. Speed varies by image. Omit the flag for Krita's defaults. If the Bridge lacks `fast_png_v1`, run `krita-relay bridge install` and restart Krita before using this option.
 
+Exports (including `--overwrite`) stage to a temporary file beside the destination and verify PNG/JPEG structure and canvas dimensions before atomic publication. In batches that recolor and then export, `geometry +crop` and `geometry +resize-canvas` re-verify tracked patches (requiring `recolor_geometry_v1`); place `+scale` or `+orient` before recoloring, or export separately after inspecting the composite.
+
 <details>
 <summary>Show editing commands</summary>
 

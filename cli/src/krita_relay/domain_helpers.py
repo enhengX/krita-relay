@@ -68,14 +68,18 @@ def resolve_ref_rect_from_info(info: dict, params: dict):
     )
 
 
+def require_document_id(actual, *, expected=None) -> str:
+    if (not isinstance(actual, str) or not protocol.DOCUMENT_ID.fullmatch(actual)
+            or (protocol.DOCUMENT_ID.fullmatch(expected or "") and expected != actual)):
+        raise protocol.OpError(protocol.PROTOCOL_MISMATCH, "Bridge did not resolve the requested document")
+    return actual
+
+
 def document_summary(bridge, target, *, id_only=False):
     # Older Bridge versions ignore the hint and return a superset.
     info = bridge.call("doc.info", {**target, "summary_only": True})
-    expected = target.get("document_id")
     actual = info.get("document_id") if isinstance(info, dict) else None
-    if (not isinstance(actual, str) or not actual.strip()
-            or (protocol.DOCUMENT_ID.fullmatch(expected or "") and expected != actual)):
-        raise protocol.OpError(protocol.PROTOCOL_MISMATCH, "Bridge did not resolve the requested document")
+    require_document_id(actual, expected=target.get("document_id"))
     if not id_only and any(type(info.get(k)) is not int or info[k] <= 0 for k in ("width", "height")):
         raise protocol.OpError(protocol.PROTOCOL_MISMATCH, "Bridge returned invalid document dimensions")
     return info

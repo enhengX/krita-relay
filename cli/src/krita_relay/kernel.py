@@ -6,7 +6,7 @@ import importlib
 import uuid
 
 from krita_relay.contract.wire import protocol
-from .domain_helpers import GUARDED_COMMANDS, document_summary, resolve_ref_rect
+from .domain_helpers import GUARDED_COMMANDS, document_summary, require_document_id, resolve_ref_rect
 from .envelope import DetailedOpError
 from .ops_client import OpsClient
 from .paths import PixelCleanupError, cache_dir, gc_views, prepare_paths, private_file
@@ -26,6 +26,15 @@ def _require_fast_png(bridge):
         raise protocol.OpError(
             protocol.PROTOCOL_MISMATCH,
             "Fast PNG export requires an updated Bridge. Run krita-relay bridge install and restart Krita.",
+        )
+
+
+def _require_recolor_geometry(bridge):
+    features = bridge.handshake().get("features")
+    if not isinstance(features, list) or "recolor_geometry_v1" not in features:
+        raise protocol.OpError(
+            protocol.PROTOCOL_MISMATCH,
+            "Batch geometry after recoloring requires an updated Bridge. Run krita-relay bridge install and restart Krita.",
         )
 
 
@@ -54,6 +63,12 @@ def execute(domain, command, params, *, request_id, deadline_mono, config, optio
                     check = result.pop("export_check", None)
                     if params.get("_with_export_check") and result.get("changed_pixels") != 0:
                         options["export_checks"].append(check)
+                elif domain == "geometry" and params.get("_recolor_checks"):
+                    updated = result.pop("export_checks", None)
+                    if isinstance(updated, list):
+                        options["export_checks"][:] = updated
+                    else:
+                        options["export_check_failed"] = True
                 return result
             except PixelCleanupError as exc:
                 evidence = getattr(bridge, "last_write", None)
@@ -67,7 +82,20 @@ def execute(domain, command, params, *, request_id, deadline_mono, config, optio
                 except protocol.OpError as exc:
                     exc.details = _preflight_failure(target, "prepare_export")
                     raise
-            return bridge.call("doc." + command[1:], params if command == "+open" else {**target, **params})
+            result = bridge.call("doc." + command[1:], params if command == "+open" else {**target, **params})
+            if command == "+open":
+                try:
+                    require_document_id(result.get("document_id"))
+                except protocol.OpError as exc:
+                    evidence = getattr(bridge, "last_write", None)
+                    exc.details = (
+                        dict(evidence, phase="bind_document") if isinstance(evidence, dict)
+                        else dict(outcome="applied", phase="bind_document", document_id=None,
+                                  created_uuids=[], confirmed_undo_steps=0, last_action_unknown=False,
+                                  undo_steps_unknown=False, op_id=None, business_sent=True)
+                    )
+                    raise
+            return result
         if domain == "undo" and command in ("+undo", "+redo"):
             result = bridge.call("undo." + command[1:], {**target, **params})
             return {"document_id": result["document_id"], "performed": result["performed"],
@@ -80,20 +108,34 @@ def _batch(steps, bridge, target, request_id, deadline_mono, config):
     # Check before even opening a document, without loading image libraries for unrelated batches.
     last_export = max((i for i, step in enumerate(steps, 1)
                        if (step["domain"], step["command"]) == ("file", "+export")), default=0)
-    checked_patch = checked_png = False
+    seen_recolor = checked_patch = checked_png = checked_geom = False
     for index, step in enumerate(steps, 1):
         try:
-            if not checked_patch and step["domain"] == "adjust" and step["command"] in GUARDED_COMMANDS:
-                from .effects import _require_patch_support
+            if step["domain"] == "adjust" and step["command"] in GUARDED_COMMANDS:
+                if not checked_patch:
+                    from .effects import _require_patch_support
 
-                phase = "prepare_patch"
-                _require_patch_support(bridge, with_export_check=index < last_export)
-                checked_patch = True
+                    phase = "prepare_patch"
+                    _require_patch_support(bridge, with_export_check=index < last_export)
+                    checked_patch = True
+                seen_recolor = True
             elif (not checked_png and (step["domain"], step["command"]) == ("file", "+export")
                   and step["params"].get("fast_png")):
                 phase = "prepare_export"
                 _require_fast_png(bridge)
                 checked_png = True
+            elif seen_recolor and index < last_export and step["domain"] == "geometry":
+                phase = "prepare_export"
+                if step["command"] in ("+crop", "+resize-canvas"):
+                    if not checked_geom:
+                        _require_recolor_geometry(bridge)
+                        checked_geom = True
+                elif step["command"] in ("+scale", "+orient"):
+                    raise protocol.OpError(
+                        protocol.UNSUPPORTED_OPERATION,
+                        f"Cannot verify batch export after recoloring and {step['command']}; "
+                        f"place {step['command']} before recoloring or export separately after inspecting the composite.",
+                    )
         except protocol.OpError as exc:
             failed = _preflight_failure(target, phase)
             details = dict(document_id=failed["document_id"], failed_step=index, completed=0,
@@ -127,12 +169,18 @@ def _batch(steps, bridge, target, request_id, deadline_mono, config):
             tracked = index < last_export and step["domain"] == "adjust" and step["command"] in GUARDED_COMMANDS
             if tracked:
                 params = {**params, "_with_export_check": True}
+            if (not composite_pending and export_checks and index < last_export and step["domain"] == "geometry"
+                    and step["command"] in ("+crop", "+resize-canvas")):
+                params = {**params, "_recolor_checks": list(export_checks)}
             if export_checks and (step["domain"], step["command"]) == ("file", "+export"):
                 params = {**params, "recolor_checks": export_checks}
+            options = {"doc": doc_id, "layer": step["layer"], "export_checks": export_checks}
             result = execute(step["domain"], step["command"], params, client=bridge,
-                             options={"doc": doc_id, "layer": step["layer"], "export_checks": export_checks},
+                             options=options,
                              request_id=request_id,
                              deadline_mono=deadline_mono, config=config)
+            if options.get("export_check_failed"):
+                composite_pending = True
         except (protocol.OpError, OSError, ValueError, OverflowError) as exc:
             code = exc.code if isinstance(exc, protocol.OpError) else protocol.OPERATION_FAILED
             message = exc.message if isinstance(exc, protocol.OpError) else "Local processing failed"
