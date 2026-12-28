@@ -134,12 +134,13 @@ def test_batch_checks_every_step_before_connecting(integration_bridge):
 def test_cli_forwards_export_overwrite_permission(integration_bridge):
     state, run, config, _ = integration_bridge
     path = str(config.parent / "out.png")
-    for flags in ((), ("--overwrite",), ("--no-overwrite",)):
+    for flags in ((), ("--overwrite",), ("--no-overwrite",), ("--no-fast-png",)):
         run("file", "+export", "--doc", "doc-integration", "--path", path, *flags)
     exports = [call["params"] for call in state["calls"] if call["op"] == "doc.export"]
     assert exports == [
         {"document_id": "doc-integration", "path": path, "overwrite": False},
         {"document_id": "doc-integration", "path": path, "overwrite": True},
+        {"document_id": "doc-integration", "path": path, "overwrite": False},
         {"document_id": "doc-integration", "path": path, "overwrite": False},
     ]
 

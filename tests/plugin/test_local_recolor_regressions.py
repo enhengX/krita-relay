@@ -1,4 +1,5 @@
 """P0-3 contracts for native recolor patches and export decisions within one batch."""
+import hashlib
 import json
 import struct
 import sys
@@ -9,7 +10,7 @@ import pytest
 from krita_relay import app, kernel
 from krita_relay_bridge import protocol
 from krita_relay_bridge.dispatch import OpError
-from krita_relay_bridge.ops import pixels
+from krita_relay_bridge.ops import pixels, recolor
 from krita_relay_bridge.ops.recolor import validate_recolor_pixels
 
 from .fakes import SRGB, FakeDocument, FakeInfoObject, FakeNode, FakeSelection, Selection, make_ops, single_document
@@ -60,11 +61,12 @@ def _patch_request(folder, depth, fault=None):
     path.write_bytes(patch)
     fmt = {key: meta[key] for key in ("color_model", "color_depth", "channel_order", "color_profile", "bytes_per_pixel")}
     request = dict(document_id=meta["document_id"], above=uid, source_guard=meta["source_guard"],
-                   type="recolor_patch", name="Patch", pixels={**fmt, **bounds, "path": str(path)})
+                   type="recolor_patch", name="Patch",
+                   pixels={**fmt, **bounds, "path": str(path), "sha256": hashlib.sha256(patch).hexdigest()})
     if fault not in ("empty", "opaque"):
         mask = folder / "hide.bin"
         mask.write_bytes(bytes([255, 0, 0, 0, 0, 0]))
-        request["hide_mask"] = {**bounds, "path": str(mask)}
+        request["hide_mask"] = {**bounds, "path": str(mask), "sha256": hashlib.sha256(mask.read_bytes()).hexdigest()}
     return doc, source, create, request, patch
 
 
@@ -116,6 +118,68 @@ def test_u16_validation_across_blocks_and_rows(padding):
     selection[-1] = 0
     with pytest.raises(OpError, match="conflicts"):
         validate()
+
+
+@pytest.mark.parametrize(("depth", "width"), [("U16", 1), ("U8", 257)])
+def test_narrow_patch_groups_padded_rows_without_losing_pixel_alignment(monkeypatch, depth, width):
+    pixel = struct.Struct("<4H" if depth == "U16" else "<4B")
+    alpha = 0x100 if depth == "U16" else 128
+    rows = 16384 // width
+    height = 2 * rows + 3
+    region = (-13, 7, width + 5, height + 6)
+    bounds = (-11, 11, width, height)
+    count = width * height
+    source = bytearray(region[2] * region[3] * pixel.size)
+    selection = bytearray(region[2] * region[3])
+    patch, hide = bytearray(count * pixel.size), bytearray(count)
+
+    def source_index(i):
+        y, x = divmod(i, width)
+        return (4 + y) * region[2] + 2 + x
+
+    # Only these points are selected. All padding and the intervening holes
+    # must stay untouched, even across a group boundary and the short tail.
+    boundary = rows * width
+    indices = (0, boundary - 1, boundary, boundary * 2, count - 1)
+    for i in indices:
+        j = source_index(i)
+        pixel.pack_into(source, j * pixel.size, 0, 1, 2, alpha)
+        selection[j] = 1
+        pixel.pack_into(patch, i * pixel.size, 1, 1, 2, alpha)
+        hide[i] = 255
+
+    def validate():
+        validate_recolor_pixels(region, bounds, depth, bytes(patch), bytes(source), bytes(selection), bytes(hide))
+
+    sizes = []
+    original = recolor._validate_block
+
+    def observe(old, new, channel_bytes, selection, hide):
+        sizes.append(len(new) // pixel.size)
+        return original(old, new, channel_bytes, selection, hide)
+
+    monkeypatch.setattr(recolor, "_validate_block", observe)
+    validate()
+    assert sum(sizes) == count and max(sizes) <= 16384
+    assert len(sizes) < height // 2
+    for i in indices:
+        j = source_index(i)
+        selection[j] = 0
+        with pytest.raises(OpError, match="conflicts"):
+            validate()
+        selection[j] = 1
+
+    hide[-1] = 0
+    with pytest.raises(OpError, match="hide_mask"):
+        validate()
+    hide[-1] = 255
+    for changed in ((1, 1, 2, alpha + 1), (0, 1, 2, alpha)):
+        pixel.pack_into(patch, (count - 1) * pixel.size, *changed)
+        with pytest.raises(OpError, match="conflicts"):
+            validate()
+
+    with pytest.raises(OpError, match="no changes"):
+        validate_recolor_pixels(region, bounds, depth, bytes(len(patch)), bytes(source), None, None)
 
 
 def test_recolor_patch_stops_when_source_starts_inheriting_alpha(exchange, monkeypatch):

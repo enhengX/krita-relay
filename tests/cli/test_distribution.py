@@ -45,7 +45,7 @@ COMMAND_DRY_RUNS = (
     ("annotate", "+text", "--text", "Label", "--x", "10", "--y", "20"),
     ("annotate", "+shape", "--kind", "rect", "--rect", '{"x":0,"y":0,"width":20,"height":10}'),
     ("file", "+open", "--path", "/tmp/input.png"),
-    ("file", "+export", "--path", "/tmp/output.png", "--overwrite"),
+    ("file", "+export", "--path", "/tmp/output.png", "--overwrite", "--fast-png"),
     ("skill", "install", "--dest", "/tmp/skills"),
 )
 LOCAL_FILES = (
@@ -56,6 +56,7 @@ LOCAL_FILES = (
     ".local/scripts/internal.py",
     ".DS_Store",
     "bridge/krita_relay_bridge/.env.local",
+    "bridge/krita_relay_bridge/.local/diagnostic.py",
     "bridge/krita_relay_bridge/portrait.png",
     "skills/krita-relay/AGENTS.md",
     "skills/krita-relay/references/private-notes.md",
@@ -73,7 +74,9 @@ def run(argv, *, cwd, env):
 
 def stage_checkout(tmp_path):
     """Exercise the package allowlist when testing directly from a checkout."""
-    build_source = tmp_path / "source"
+    # Exercise the package rules even when Hatchling skips VCS ignores for
+    # a checkout staged inside an ignored workspace.
+    build_source = tmp_path / ".local" / "source"
     shutil.copytree(ROOT, build_source, ignore=shutil.ignore_patterns(
         ".*", "__pycache__", "dist", "docs", "artifacts", "local", "AGENTS.md",
     ))
@@ -127,6 +130,8 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
         if (source / ".gitignore").exists():
             assert (source / ".gitignore").read_bytes() == (ROOT / ".gitignore").read_bytes()
         assert (source / "scripts/sync_protocol.py").is_file()
+        for name in ("__main__", "client", "fixtures", "portable", "probe", "stress"):
+            assert (source / "scripts/krita_live" / (name + ".py")).is_file()
         assert (source / "uv.lock").is_file()
         assert (source / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
         assert (source / "README.zh-CN.md").is_file()

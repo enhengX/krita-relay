@@ -30,12 +30,13 @@ For a visual target, run `krita-relay canvas +view --doc "$doc" --grid` and insp
 - [Colors, photos and line art](references/color.md) covers pixel sampling, locating color patches, image statistics, enhancement, recoloring, exact RGB replacement, selective color, grayscale, cutouts and ink extraction.
 - [Annotations and covers](references/annotate.md) covers text, watermarks, shapes, spotlights, magnified details, opaque covers, blur and mosaic. Check the exported image before sharing. The layered file may retain covered content.
 - Export to a new absolute path with `krita-relay file +export --doc "$doc" --path /absolute/result.png`. Use PNG for transparency. JPEG is also supported. Only pass `--overwrite` when replacement was requested. Export adds no undo step.
+- When export speed matters more than file size, PNG supports `--fast-png` or `"fast_png": true` in an export step's `params`. Compression level 1 is lossless. Omit it for Krita defaults or JPEG. A Bridge without `fast_png_v1` stops the batch before the first step.
 
 Use `krita-relay schema` for the command list, `krita-relay schema annotate +shape` for individual parameters and `--dry-run` to validate an invocation locally.
 
 ## Batch and recover
 
-When the steps are known in advance, run them in order on one document with a shared timeout.
+When the steps are known in advance, run them in order on one document with a shared timeout. For several known pixel positions, group the `canvas +sample-color` steps into one batch to share one CLI startup and Bridge connection.
 
 ```bash
 krita-relay batch --doc "$doc" --steps '[{"domain":"adjust","command":"+enhance","params":{"mode":"backlight"}},{"domain":"canvas","command":"+analyze"}]'

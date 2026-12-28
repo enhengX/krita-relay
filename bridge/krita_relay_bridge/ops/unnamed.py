@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 
+from ..node_wrappers import child_nodes
 from .selection import selection_default_pixel
 
 
@@ -82,7 +83,7 @@ class HistoryLedger:
 def state_fingerprint(doc):
     def node_tree(node):
         return (node.uniqueId().toString(), node.type(), node.blendingMode(),
-                tuple(node_tree(child) for child in node.childNodes()))
+                tuple(node_tree(child) for child in child_nodes(node)))
 
     selection = doc.selection()
     bounds = None if selection is None else (selection.x(), selection.y(),

@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import QListView
 
 from .. import protocol
 from ..dispatch import OpError
+from ..node_wrappers import app_documents, app_windows, window_views
 from ..qt_compat import QAbstractItemModel, QApplication, QModelIndex, Qt
 from . import _no_events
 from .unnamed import state_fingerprint
@@ -37,7 +38,8 @@ class NativeUndoCapacity(QObject):
             self.install()
 
     def _live_documents(self) -> list:
-        return [*self._app.documents(), *(view.document() for window in self._app.windows() for view in window.views())]
+        return [*app_documents(self._app),
+                *(view.document() for window in app_windows(self._app) for view in window_views(window))]
 
     def install(self) -> None:
         if not self._installed and self._qt_app is not None:
@@ -128,25 +130,46 @@ def _sync_tool_canvas(qwindow):
         qt_app.focusChanged.emit(None, canvas)
 
 
+def _read_dock(window, name, kind, read):
+    """Read one known Krita docker afresh. Fall back if a plugin or Qt wrapper changed."""
+    try:
+        docks = [dock for dock in window.dockers() if dock.objectName() == name]
+        if len(docks) == 1 and docks[0].inherits(kind):
+            return read(docks[0])
+    except (AttributeError, RuntimeError, TypeError):
+        pass
+    return None
+
+
+def _layer_dock_model(dock):
+    # Krita 5 parents its KisNodeModel directly to the LayerBox.
+    models = [child for child in dock.children() if isinstance(child, QAbstractItemModel)
+              and child.metaObject().className() == "KisNodeModel"]
+    return models[0] if len(models) == 1 else None
+
+
 def _sync_active_layer(window, doc):
     """Clear stale KoSelection state, align the tool canvas, and reselect the active node."""
     get_qwindow = getattr(window, "qwindow", None)
     if get_qwindow is None or (qwindow := get_qwindow()) is None:
         return
-    for model in qwindow.findChildren(QAbstractItemModel):
-        if model.metaObject().className() == "KisNodeModel":
-            active = doc.activeNode()
-            model.setData(QModelIndex(), False, KIS_NODE_MODEL_ACTIVE_ROLE)
-            _sync_tool_canvas(qwindow)
-            if active is not None:
-                doc.setActiveNode(active)
-            return
+    model = _read_dock(window, "KisLayerBox", "LayerBox", _layer_dock_model)
+    if model is None:
+        model = next((item for item in qwindow.findChildren(QAbstractItemModel)
+                      if item.metaObject().className() == "KisNodeModel"), None)
+    if model is None:
+        return
+    active = doc.activeNode()
+    model.setData(QModelIndex(), False, KIS_NODE_MODEL_ACTIVE_ROLE)
+    _sync_tool_canvas(qwindow)
+    if active is not None:
+        doc.setActiveNode(active)
 
 
 def _active_window(app):
     get_window = getattr(app, "activeWindow", None)
     window = get_window() if get_window is not None else None
-    return window if window is not None else next(iter(app.windows()), None)
+    return window if window is not None else next(iter(app_windows(app)), None)
 
 
 def sync_active_view(app):
@@ -159,8 +182,8 @@ def sync_active_view(app):
 
 def require_single_view(app, doc):
     window = _active_window(app)
-    matches = [view for candidate in app.windows() for view in candidate.views() if view.document() == doc]
-    if len(matches) != 1 or not any(view.document() == doc for view in window.views()):
+    matches = [view for candidate in app_windows(app) for view in window_views(candidate) if view.document() == doc]
+    if len(matches) != 1 or not any(view.document() == doc for view in window_views(window)):
         raise OpError(protocol.OPERATION_FAILED, "native layer movement needs exactly one target view in the current window")
 
 
@@ -170,17 +193,30 @@ def active_target_view(app, doc):
     return view if view is not None and view.document() == doc and app.activeDocument() == doc else None
 
 
+def _undo_cursor(view):
+    if view is not None and view.inherits("KisUndoView"):
+        model, index = view.model(), view.currentIndex()
+        if model is not None and index.isValid() and 0 <= index.row() < model.rowCount():
+            return index.row(), model.index(index.row(), 0).data(Qt.DisplayRole), model.rowCount() - 1
+    return None
+
+
 def native_history(app, doc):
     if active_target_view(app, doc) is None:
         return None
-    qwindow = _active_window(app).qwindow()
+    window = _active_window(app)
+    qwindow = window.qwindow()
     if qwindow is None:
         return None
+    # Krita 5 mounts the undo view as the History docker's widget. Resolve it
+    # afresh after every event pump, without walking every widget in the UI.
+    state = _read_dock(window, "History", "HistoryDock", lambda dock: _undo_cursor(dock.widget()))
+    if state is not None:
+        return state
     for view in qwindow.findChildren(QListView):
-        if view.inherits("KisUndoView"):
-            model, index = view.model(), view.currentIndex()
-            if model is not None and index.isValid() and 0 <= index.row() < model.rowCount():
-                return index.row(), model.index(index.row(), 0).data(Qt.DisplayRole), model.rowCount() - 1
+        state = _undo_cursor(view)
+        if state is not None:
+            return state
     return None
 
 
@@ -275,7 +311,7 @@ def document_in_front(app, doc, process_events=_no_events, *,
         yield
         return
 
-    views = window.views() if window is not None else ()
+    views = window_views(window) if window is not None else ()
     view = next((candidate for candidate in views if candidate.document() == doc), None)
     if view is not None:
         prev = window.activeView()
@@ -294,7 +330,7 @@ def document_in_front(app, doc, process_events=_no_events, *,
                 prev_doc = prev.document()
                 if sync_on_switch and prev_doc is not None and app.activeDocument() == prev_doc:
                     _sync_active_layer(window, prev_doc)
-    if view is not None or any(candidate.document() == doc for other in app.windows() for candidate in other.views()):
+    if view is not None or any(candidate.document() == doc for other in app_windows(app) for candidate in window_views(other)):
         raise OpError(protocol.OPERATION_FAILED,
                       "the document is open in another Krita window; bring that window to the front and retry")
     raise OpError(protocol.OPERATION_FAILED,

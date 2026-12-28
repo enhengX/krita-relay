@@ -2,44 +2,49 @@
 from __future__ import annotations
 
 import argparse
+from contextvars import ContextVar
 from functools import cache
 import json
 import sys
 import uuid
 
-from pydantic import ValidationError
-
-from krita_relay.contract.registry.catalog import CATALOG, lookup, mounted
-from krita_relay.contract.registry.models import GlobalOptions
+from krita_relay.contract.registry.catalog import CATALOG, _model_schema, lookup, mounted
 from krita_relay.contract.wire import protocol
 from . import envelope
-from .config import load_config
-from .validation import format_validation_error, validate_command
 from .version import __version__
 
 _GLOBAL_FLAGS = {"--dry-run"}
 _GLOBAL_VALUES = {"--jq", "--timeout", "--layer"}
 _COMMAND_WORDS = frozenset(entry.argv[0] for entry in CATALOG)
+_GROUPS = frozenset(entry.argv[0] for entry in CATALOG if len(entry.argv) > 1)
+
+
+def _flag(name: str) -> str:
+    return "--" + name.replace("_", "-")
 
 
 @cache
 def _parser_fields(model) -> tuple[tuple[str, str | None, str], ...]:
     fields = []
-    for name, shape in model.model_json_schema()["properties"].items():
+    for name, shape in _model_schema(model)["properties"].items():
         variants = [item for item in shape.get("anyOf", []) if item.get("type") != "null"]
         non_null = next((item for item in variants if item.get("type") == "number"),
                         variants[0] if variants else shape)
-        flag = "--" + name.replace("_", "-")
         help_text = shape.get("description", name.replace("_", " "))
         if shape.get("default") is not None:
             help_text += f" (default: {shape['default']})"
-        fields.append((flag, non_null.get("type"), help_text.replace("%", "%%")))
+        fields.append((_flag(name), non_null.get("type"), help_text.replace("%", "%%")))
     return tuple(fields)
 
 
-_VALUE_TAKING_OPTIONS = frozenset(
-    flag for entry in CATALOG for flag, kind, _ in _parser_fields(entry.model) if kind != "boolean"
-)
+# Global extraction only needs option arity. Generating every schema here
+# would also build validators for all commands before selecting one.
+@cache
+def _value_taking_options():
+    return frozenset(
+        _flag(name) for entry in CATALOG for name, field in entry.model.model_fields.items()
+        if field.annotation not in (bool, bool | None)
+    )
 
 
 class ParseError(protocol.OpError):
@@ -54,34 +59,144 @@ class Parser(argparse.ArgumentParser):
         raise ParseError(protocol.INVALID_PARAMS, message)
 
 
+# A configuration file can first appear in the middle of a long-lived
+# session. Exclude the one-time model import, even then, but never the
+# actual file read or model validation. Isolate simultaneous callers.
+_config_import_seconds = ContextVar("config_import_seconds", default=0.0)
+
+
+@cache
+def _config_module():
+    from . import config
+    return config
+
+
+def load_config():
+    if _no_config():
+        return {"canvas": {"view_max_size": 1024, "view_ttl_seconds": 3600, "view_max_files": 100},
+                "request": {"default_timeout_seconds": 60, "bridge_queue_limit": 8}}
+    start = protocol.monotonic()
+    module = _config_module()
+    _config_import_seconds.set(protocol.monotonic() - start)
+    return module.load_config()
+
+
+def _catalog_query(args):
+    # Only these exact invocations are independent of parameter schemas.
+    if len(args) == 1:
+        return args[0] in ("--help", "-h", "--version", "-V", "schema")
+    return len(args) == 2 and args[0] in _GROUPS and args[1] in ("--help", "-h")
+
+
+def _no_config():
+    # Even informational queries must report existing configuration errors.
+    try:
+        return not (protocol.config_dir() / "config.toml").exists()
+    except (OSError, ValueError, protocol.OpError):
+        return False
+
+
+@cache
+def _parser(entry, summaries_only=False):
+    # Only mounted entries reach this private cache. build_parser stays
+    # independent for callers that want to customize a parser.
+    return build_parser(entry, summaries_only=summaries_only)
+
+
+def _params(parsed):
+    return {key: value for key, value in parsed.items()
+            if not key.startswith("_") and key not in {"doc", "layer", "timeout", "dry_run", "jq"} and value is not None}
+
+
+def _common_request(raw):
+    # Do not run actions that write help or exit speculatively. Unrecognized
+    # options must use the full catalog to resolve global option boundaries.
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return None
+    if raw[0] not in ("status", "canvas", "file", "batch", "undo") and not raw[0].startswith("--"):
+        return None
+    from .common_params import FIELDS, VALUE_OPTIONS
+
+    if any(arg.startswith(("-h", "-V", "--help", "--version")) or arg == "--" for arg in raw):
+        return None
+    try:
+        args, values = _extract_globals(raw, VALUE_OPTIONS)
+        entry = lookup(*_identity(args))
+        if entry is None or entry.model_name not in FIELDS:
+            return None
+        if entry.model_name == "EmptyParams" and entry.command != "status":
+            return None
+        params = _params(vars(_parser(entry).parse_args(args)))
+        return entry, values, params
+    except (protocol.OpError, ValueError):
+        return None
+
+
 def main(argv=None):
+    raw = sys.argv[1:] if argv is None else argv
+    if isinstance(raw, (list, tuple)) and _catalog_query(raw) and _no_config():
+        if len(raw) == 1 and raw[0] == "schema":
+            result = _schema("list", None, None)
+            response = envelope.success("schema", "list", uuid.uuid4().hex, result)
+            print(json.dumps(response, separators=(",", ":"), allow_nan=False))
+            return 0
+        if raw[0] in ("--version", "-V"):
+            print(__version__)
+            return 0
+        try:
+            _parser(None, True).parse_args(raw)
+        except SystemExit as exc:
+            return int(exc.code or 0)
+
     accepted = protocol.monotonic()
+    parsed_common = _common_request(raw)
+    prepared = None
+    if parsed_common is not None:
+        from .common_params import prepare
+
+        try:
+            prepared = prepare(*parsed_common)
+        except ValueError:
+            # Keep the original model's error, including its command and field.
+            pass
+    if prepared is None:
+        # Exclude validator imports, but keep the elapsed parsing time even
+        # when a mixed batch needs full validation after decoding its JSON.
+        loading = protocol.monotonic()
+        from .validation import validate_request
+
+        _config_module()
+        accepted += protocol.monotonic() - loading
     request_id = uuid.uuid4().hex
     domain, command = "cli", "(parse-error)"
     try:
-        config = load_config()
-        raw = list(sys.argv[1:] if argv is None else argv)
-        args, global_values = _extract_globals(raw)
-        domain, command = _identity(args)
-        parsed = vars(build_parser().parse_args(args))
-        if parsed.pop("_version", False):
-            print(__version__)
-            return 0
-        entry = lookup(domain, command)
-        if entry is None:
-            raise protocol.OpError(protocol.INVALID_PARAMS, "A mounted command is required")
-        global_values.setdefault("timeout", config["request"]["default_timeout_seconds"])
+        token = _config_import_seconds.set(0.0)
         try:
-            global_values["timeout"] = float(global_values["timeout"])
-        except (ValueError, TypeError):
-            raise protocol.OpError(protocol.INVALID_PARAMS, "--timeout must be a positive number") from None
-        options = GlobalOptions.model_validate(global_values).model_dump()
-        if options["doc_info"] and (domain, command) != ("cli", "status") and options["doc"] is None:
-            raise protocol.OpError(protocol.INVALID_PARAMS, "--doc requires a document id or name for this command")
-        projection = envelope.jq_path(options["jq"])
-        params = {key: value for key, value in parsed.items()
-                  if not key.startswith("_") and key not in {"doc", "layer", "timeout", "dry_run", "jq"} and value is not None}
-        params = validate_command(entry, params, options, view_max_size=config["canvas"]["view_max_size"])
+            config = load_config()
+            accepted += _config_import_seconds.get()
+        finally:
+            _config_import_seconds.reset(token)
+        if parsed_common is None:
+            args, global_values = _extract_globals(list(raw))
+            domain, command = _identity(args)
+            entry = lookup(domain, command)
+            parsed = vars(_parser(entry).parse_args(args))
+            if parsed.pop("_version", False):
+                print(__version__)
+                return 0
+            if entry is None:
+                raise protocol.OpError(protocol.INVALID_PARAMS, "A mounted command is required")
+            params = _params(parsed)
+        else:
+            entry, global_values, params = parsed_common
+            domain, command = entry.domain, entry.command
+        if prepared is None:
+            options, params, projection = validate_request(entry, global_values, params, config)
+        else:
+            options, params = prepared
+            if options["timeout"] is None:
+                options["timeout"] = float(config["request"]["default_timeout_seconds"])
+            projection = envelope.jq_path(options["jq"])
         schema_target = None
         if domain == "schema" and command == "inspect":
             schema_target = lookup(params["domain"], params["command"])
@@ -113,10 +228,6 @@ def main(argv=None):
         exit_code = 0
     except SystemExit as exc:
         return int(exc.code or 0)
-    except ValidationError as exc:
-        error = protocol.OpError(protocol.INVALID_PARAMS, format_validation_error(exc))
-        response = envelope.failure(domain, command, request_id, error)
-        exit_code = 1
     except ParseError as exc:
         response = envelope.failure("cli", "(parse-error)", request_id, exc)
         exit_code = 1
@@ -131,13 +242,23 @@ def main(argv=None):
     return exit_code
 
 
-def build_parser():
+def _command_fields(entry):
+    from .common_params import FIELDS
+
+    if entry.model_name in FIELDS:
+        return FIELDS[entry.model_name]
+    return _parser_fields(entry.model)
+
+
+def build_parser(selected=None, *, summaries_only=False):
+    """Build the selected command, keeping all choices for group help and unknown commands."""
     parser = Parser(prog="krita-relay", description="Control Krita 5 on macOS and Windows through KritaRelay Bridge.")
     parser.add_argument("--version", "-V", action="store_true", dest="_version", help="Print CLI release")
     _add_global_help(parser, mounted())
     roots = parser.add_subparsers(dest="_root")
     groups = {}
-    for entry in mounted():
+    commands = (selected,) if selected is not None else mounted()
+    for entry in commands:
         if entry.domain == "schema":
             if "schema" not in groups:
                 p = roots.add_parser("schema", help="List or inspect command schemas")
@@ -157,7 +278,9 @@ def build_parser():
                 groups[entry.domain] = p.add_subparsers(dest="_shortcut", required=True)
             p = groups[entry.domain].add_parser(entry.command, help=entry.summary.replace("%", "%%"), description=entry.summary)
         _add_global_help(p, [entry])
-        for flag, kind, help_text in _parser_fields(entry.model):
+        if summaries_only:
+            continue
+        for flag, kind, help_text in _command_fields(entry):
             if kind == "boolean":
                 p.add_argument(flag, action=argparse.BooleanOptionalAction, default=None, help=help_text)
             else:
@@ -181,7 +304,7 @@ def _add_global_help(parser, commands):
     group.add_argument("--jq", help="Project result using a dot-separated field path")
 
 
-def _has_command_word(tokens: list[str]) -> bool:
+def _has_command_word(tokens: list[str], value_options) -> bool:
     skip_next = False
     for token in tokens:
         if skip_next:
@@ -190,7 +313,7 @@ def _has_command_word(tokens: list[str]) -> bool:
         if token == "--":
             break
         key, equals, _ = token.partition("=")
-        if not equals and key in (_GLOBAL_VALUES | _VALUE_TAKING_OPTIONS):
+        if not equals and key in (_GLOBAL_VALUES | value_options):
             skip_next = True
             continue
         if not token.startswith("-") and token in _COMMAND_WORDS:
@@ -198,7 +321,9 @@ def _has_command_word(tokens: list[str]) -> bool:
     return False
 
 
-def _extract_globals(raw):
+def _extract_globals(raw, value_options=None):
+    if value_options is None:
+        value_options = _value_taking_options()
     args, values = [], {}
     index = 0
     expect_value = False
@@ -229,13 +354,13 @@ def _extract_globals(raw):
             if equals:
                 values["doc"] = inline
             elif index + 1 < len(raw) and not raw[index + 1].startswith("-"):
-                bare_status = not args and raw[index + 1] == "status" and not _has_command_word(raw[index + 2:])
+                bare_status = not args and raw[index + 1] == "status" and not _has_command_word(raw[index + 2:], value_options)
                 if not bare_status:
                     index += 1
                     values["doc"] = raw[index]
         else:
             args.append(token)
-            if not equals and key in _VALUE_TAKING_OPTIONS:
+            if not equals and key in value_options:
                 expect_value = True
         index += 1
     return args, values

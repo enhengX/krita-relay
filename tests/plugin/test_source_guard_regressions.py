@@ -1,6 +1,7 @@
 """Exercise guarded edits at real CLI, Bridge and event-loop boundaries."""
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -89,6 +90,112 @@ def test_source_guard_has_a_distinct_write_operation(scene):
     assert "node.create_patch" in scene.ops
     assert "node.create_patch" in protocol.WRITE_OPS
     assert "source_guard_v1" in scene.client.plugin_info.get("features", [])
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("missing", [
+    "a0000000-0000-0000-0000-000000000010", "{A0000000-0000-0000-0000-000000000010}",
+])
+def test_missing_uuid_never_falls_back_to_a_matching_layer_name(scene, batch, missing):
+    scene.source._name = missing
+    if batch:
+        edit = dict(domain="adjust", command="+recolor", layer=missing,
+                    params=dict(source_color="#ff0000", target_color="#00ff00"))
+        reply = scene.run("batch", "--steps", json.dumps([edit]))
+    else:
+        reply = _replace(scene, "--layer", missing)
+    assert not reply["ok"] and reply["error"]["code"] == protocol.NODE_NOT_FOUND
+    assert scene.calls[-1] == "doc.info" and not scene.doc.stack.done
+
+
+@pytest.mark.parametrize("layer", ["Photo", "{A0000000-0000-0000-0000-000000000010}"])
+def test_guard_accepts_unique_name_and_explicit_uuid(scene, layer):
+    scene.source._uuid = "a0000000-0000-0000-0000-000000000010"
+    reply = _replace(scene, "--layer", layer)
+    assert reply["ok"] and reply["result"]["source_layer"] == scene.source._uuid
+
+
+@pytest.mark.parametrize("change", ["grow", "shrink", "invert", "remove"])
+def test_selection_crop_and_capture_must_agree(scene, monkeypatch, change):
+    side = 8 if change == "shrink" else 1
+    scene.doc._selection = FakeSelection(0, 0, side, side)
+    read = scene.source.projectionPixelData
+
+    def change_selection(*args):
+        if change == "remove":
+            scene.doc._selection = None
+        elif change == "invert":
+            scene.doc._selection.default_pixel = 255
+        else:
+            scene.doc._selection = FakeSelection(0, 0, 9 - side, 9 - side)
+        return read(*args)
+
+    monkeypatch.setattr(scene.source, "projectionPixelData", change_selection)
+    reply = _replace(scene, "--use-selection")
+    assert not reply["ok"] and reply["error"]["code"] == protocol.STALE_SOURCE
+    assert scene.calls == ["doc.info", "node.read_pixels"] and not scene.doc.stack.done
+
+
+@pytest.mark.parametrize("fault", ["pixels", "weights", "frame", "parents", "layer", "selection_digest", "rect"])
+def test_unbound_inputs_are_rejected_before_patch_write(scene, monkeypatch, fault):
+    scene.source.pixels = bytes((255, 0, 0, 255) if fault == "pixels" else (0, 0, 255, 255)) * 64
+    scene.doc._selection = selection = FakeSelection(0, 0, 8, 8)
+    selection.mask = bytes([1]) * 64
+    call = scene.client.call
+
+    def inject(op, params=None):
+        if op != "node.read_pixels":
+            return call(op, params)
+        result = call(op, dict(params, region=None) if fault == "rect" else params)
+        guard = result["source_guard"]
+        if fault == "pixels":
+            Path(params["out_path"]).write_bytes(bytes((0, 0, 255, 255)) * 64)
+        elif fault == "weights":
+            Path(params["selection_path"]).write_bytes(bytes([255]) * 64)
+        elif fault == "selection_digest":
+            del guard["selection"]["digest"]
+        elif fault != "rect":
+            del guard[fault]
+        return result
+
+    monkeypatch.setattr(scene.client, "call", inject)
+    args = []
+    if fault == "rect":
+        args = ["--rect", '{"x":0,"y":0,"width":1,"height":1}']
+    elif fault in ("weights", "selection_digest"):
+        args = ["--use-selection"]
+    d = _failure(_replace(scene, *args), protocol.PROTOCOL_MISMATCH, "not_applied", "prepare_patch")
+    assert d["business_sent"] is False and d["op_id"] is None
+    assert scene.calls == ["doc.info", "node.read_pixels"] and not scene.doc.stack.done
+
+
+def test_render_uses_verified_pixels_and_weights_without_reopening_exchange_files(scene, monkeypatch):
+    from krita_relay import effects
+
+    scene.source.pixels = bytes((0, 0, 255, 255)) * 64
+    scene.doc._selection = FakeSelection(0, 0, 8, 8)
+    call = scene.client.call
+    digest = effects.sha256
+    files = {}
+
+    def observe(op, params=None):
+        result = call(op, params)
+        if op == "node.read_pixels":
+            files[256] = Path(params["out_path"])
+            files[64] = Path(params["selection_path"])
+        return result
+
+    def replace_after_digest(data):
+        result = digest(data)
+        size = memoryview(data).nbytes
+        files.pop(size).write_bytes(bytes(size))
+        return result
+
+    monkeypatch.setattr(scene.client, "call", observe)
+    monkeypatch.setattr(effects, "sha256", replace_after_digest)
+    reply = _replace(scene, "--use-selection")
+    assert not files and reply["ok"] and reply["result"]["changed_pixels"] == 64
+    assert scene.doc.activeNode().pixels == bytes((0, 255, 0, 255)) * 64
 
 
 @pytest.mark.parametrize("drift", ["canvas", "profile"])

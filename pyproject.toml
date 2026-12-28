@@ -78,6 +78,9 @@ dev = [
 # Editable installs import the CLI from source. Only wheels remap the bundled resources.
 dev-mode-dirs = ["cli/src"]
 skip-excluded-dirs = true
+# VCS ignores can be unavailable when the checkout itself is under .local.
+# The wheel target overrides this list, so both builds exclude local sources.
+exclude = ["**/.local/"]
 include = [
     "/cli/src/krita_relay/**/*.py",
     "/bridge/krita_relay_bridge.desktop",
@@ -87,6 +90,7 @@ include = [
     "/skills/krita-relay/references/color.md",
     "/skills/krita-relay/references/geometry.md",
     "/scripts/*.py",
+    "/scripts/krita_live/*.py",
     "/tests/**/*.py",
     "/tests/README.md",
     "/tests/cli/fixtures/**/*.json",
@@ -95,7 +99,7 @@ include = [
 ]
 
 [tool.hatch.build.targets.wheel]
-exclude = ["/scripts/", "/tests/", "/*.md", "/pyproject.toml", "/uv.lock", "/.python-version"]
+exclude = ["**/.local/", "/scripts/", "/tests/", "/*.md", "/pyproject.toml", "/uv.lock", "/.python-version"]
 
 [tool.hatch.build.targets.wheel.sources]
 "cli/src" = ""

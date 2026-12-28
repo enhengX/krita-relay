@@ -11,6 +11,7 @@ from typing import Callable
 
 from . import protocol
 from .dispatch import OpError
+from .node_wrappers import app_documents, app_windows, window_views
 from .ops.unnamed import HistoryLedger
 
 
@@ -33,10 +34,10 @@ class DocumentRegistry:
 
     def open_documents(self) -> list[tuple[str, object]]:
         app = self._app()
-        docs = list(app.documents())
+        docs = list(app_documents(app))
         # clone() + Window.addView() creates a live document absent from documents().
-        for window in app.windows():
-            for view in window.views():
+        for window in app_windows(app):
+            for view in window_views(window):
                 doc = view.document()
                 if doc is not None and not any(doc == known for known in docs):
                     docs.append(doc)

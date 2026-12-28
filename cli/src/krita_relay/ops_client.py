@@ -1,8 +1,8 @@
 """Synchronous Bridge client. A command or batch shares one connection and deadline."""
 from __future__ import annotations
 
+from contextlib import suppress
 import json
-import socket
 import sys
 from krita_relay.contract.wire import protocol
 
@@ -58,9 +58,13 @@ class OpsClient:
         self.close()
 
     def close(self):
-        if self.socket is not None:
-            self.socket.close()
-            self.socket = None
+        stream, self.socket = self.socket, None
+        self._buffer.clear()
+        if stream is not None:
+            # Cleanup must not replace a write response or its loss. Windows
+            # pipe handles can also raise pywintypes.error, outside OSError.
+            with suppress(Exception):
+                stream.close()
 
     def handshake(self) -> dict:
         self._connect()
@@ -98,6 +102,8 @@ class OpsClient:
                 from .windows import NamedPipe
                 self.socket = NamedPipe(address)
             else:
+                import socket
+
                 self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 self.socket.settimeout(protocol.remaining(self.deadline_mono))
                 self.socket.connect(address)
@@ -135,7 +141,7 @@ class OpsClient:
                            and isinstance(response["error"].get("message"), str))
             if not (response.get("ok") is True and isinstance(response.get("result"), dict) or valid_error):
                 raise ValueError("invalid response envelope")
-        except (socket.timeout, TimeoutError):
+        except TimeoutError:  # socket.timeout is an alias on all supported Python versions.
             self.close()
             raise ClientError(protocol.TIMEOUT, unknown_hint if is_write and started_send else
                               "The request deadline expired before a valid response arrived",

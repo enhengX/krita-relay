@@ -111,6 +111,37 @@ def edit_document(monkeypatch, tmp_path, capsys):
     return doc, layer, run
 
 
+def test_import_scale_overflow_keeps_the_successful_batch_prefix(edit_document, capsys, tmp_path):
+    doc, layer, _ = edit_document
+    image = tmp_path / "pair.ppm"
+    image.write_bytes(b"P6\n2 1\n255\n" + bytes(6))
+    steps = [{"domain": "adjust", "command": "+monochrome"},
+             {"domain": "layer", "command": "+import", "params": {"path": str(image), "scale": 1e308}}]
+    assert app.main(["batch", "--steps", json.dumps(steps)]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == protocol.INVALID_PARAMS
+    details = error["details"]
+    assert details["failed_step"] == 2 and len(layer.childNodes()) == 1
+    assert details["completed"] == len(details["results"]) == details["confirmed_undo_steps"] == 1
+    assert details["undo_steps"] == len(doc.stack.done) == 1 and not details["undo_steps_unknown"]
+    failed = details["failed_effect"]
+    assert failed["outcome"] == "not_applied" and not failed["business_sent"] and failed["op_id"] is None
+
+
+def test_failed_initial_batch_document_lookup_reports_zero_steps(edit_document, capsys):
+    doc, layer, _ = edit_document
+    doc_id = "doc-" + "f" * 32 + "-1"
+    steps = [{"domain": "adjust", "command": "+monochrome"}]
+    assert app.main(["batch", "--steps", json.dumps(steps), "--doc", doc_id]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    details = error["details"]
+    assert details["document_id"] == doc_id and details["failed_step"] == 1
+    assert details["completed"] == details["confirmed_undo_steps"] == details["undo_steps"] == 0
+    assert not details["results"] and not layer.childNodes() and not doc.stack.done
+    failed = details["failed_effect"]
+    assert failed["outcome"] == "not_applied" and not failed["business_sent"] and failed["op_id"] is None
+
+
 def test_cli_creates_monochrome_mask_without_consuming_selection(edit_document):
     doc, layer, run = edit_document
     doc._selection = selection = FakeSelection(1, 2, 3, 4)
@@ -135,7 +166,7 @@ def test_sample_color_reads_one_composite_pixel_or_named_layer(edit_document):
     assert sampled["layer"] is None
     source = run("canvas", "+sample-color", "--x", "7", "--y", "7", "--layer", "Photo")
     assert source["color"] == "#0000FF" and source["layer"] == layer.uniqueId().toString().strip("{}")
-    assert not doc.stack.done and not list((protocol.cache_dir() / "pixels").iterdir())
+    assert not doc.stack.done and not (protocol.cache_dir() / "pixels").exists()
 
 
 def test_find_then_replace_clipped_layer_region_with_same_tolerance(edit_document):

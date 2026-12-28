@@ -96,6 +96,8 @@ Windows 默认插件目录为 `%APPDATA%\krita\pykrita`。若更改过资源目�
 
 批次 `completed`、`results`、`undo_steps` 只统计完整成功的步骤。`confirmed_undo_steps` 是包含失败步骤的已确认下界，`undo_steps_unknown` 为真时总数未知。切勿自动重发或自动撤销。
 
+要加快 PNG 导出，可运行 `krita-relay file +export --path "C:\Images\result.png" --fast-png`。批量操作时，在对应导出步骤的 `params` 里加上 `"fast_png": true`。该选项使用 1 级无损压缩，文件可能变大，节省的时间取决于图像内容。省略时沿用 Krita 默认设置。若插件不支持 `fast_png_v1`，请运行 `krita-relay bridge install` 并重启 Krita。
+
 <details>
 <summary>展开编辑命令</summary>
 

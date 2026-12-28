@@ -49,3 +49,52 @@ def test_replace_color_changes_one_u16_unit():
     painted = colors.replace_color(rgba, source_color="#000000", target_color="#000000", tolerance=0)
     # RGB8 matching sees black, but writing exact black still changes one native blue unit.
     assert pixels.encode(painted, meta) == np.array([0, 0, 0, 65534], dtype="<u2").tobytes()
+
+
+@pytest.mark.parametrize("depth,unit", [("U8", 1), ("U16", 257)])
+@pytest.mark.parametrize("tolerance", [0, 1, 15, 128, 255])
+def test_replace_native_matches_float_path_for_all_channel_codes(depth, unit, tolerance):
+    # Sweep each channel independently, including both sides of every tolerance edge.
+    maximum = 255 * unit
+    bgra = np.empty((3, maximum + 1, 4), dtype=pixels.DTYPES[depth])
+    bgra[:] = (unit, 127 * unit, 254 * unit, maximum)
+    for channel in range(3):
+        bgra[channel, :, channel] = np.arange(maximum + 1, dtype=bgra.dtype)
+        bgra[channel, :, 3] = (1, maximum - 1, maximum)[channel]
+    bgra.flags.writeable = False
+    original = bgra.tobytes()
+    meta = dict(color_depth=depth, channel_order="BGRA", width=bgra.shape[1], height=3)
+    args = dict(source_color="#FE7F01", target_color="#1b5Dac", tolerance=tolerance)
+    expected = colors.replace_color(pixels.decode(original, meta), **args)
+    actual = colors.replace_native(bgra, **args)
+    assert actual.shape == bgra.shape and actual.dtype == bgra.dtype
+    assert actual.tobytes() == pixels.encode(expected, meta)
+    assert bgra.tobytes() == original
+
+
+@pytest.mark.parametrize("depth,unit", [("U8", 1), ("U16", 257)])
+def test_replace_native_preserves_hidden_rgb_and_only_rounds_matched_colors(depth, unit):
+    bgra = np.zeros((2, 6, 4), pixels.DTYPES[depth])[:, 1:-1]
+    bgra[:] = [[1, 0, 0, 0], [0, 0, 0, 1], [1, 0, 0, 255 * unit - 1], [255 * unit, 0, 0, 255 * unit]]
+    original = bgra.copy()
+    bgra.flags.writeable = False
+    args = dict(source_color="#000000", target_color="#000000", tolerance=0)
+    expected = original.copy()
+    if depth == "U16":
+        # The low blue unit rounds to black. Hidden RGB stays untouched even though it matches.
+        expected[:, 2, 0] = 0
+    np.testing.assert_array_equal(colors.replace_native(bgra, **args), expected)
+    np.testing.assert_array_equal(bgra, original)
+
+
+@pytest.mark.parametrize("depth", ["U8", "U16"])
+def test_replace_native_has_same_no_visible_match_error(depth):
+    maximum = int(pixels.INTEGER_MAX[depth])
+    bgra = np.array([[[0, 0, maximum, 0], [maximum, 0, 0, maximum]]], dtype=pixels.DTYPES[depth])
+    meta = dict(color_depth=depth, channel_order="BGRA", width=2, height=1)
+    args = dict(source_color="#ff0000", target_color="#00ff00", tolerance=0)
+    with pytest.raises(ValueError, match="no visible pixels") as original:
+        colors.replace_color(pixels.decode(bgra.tobytes(), meta), **args)
+    with pytest.raises(ValueError) as native:
+        colors.replace_native(bgra, **args)
+    assert str(native.value) == str(original.value)

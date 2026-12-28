@@ -1,12 +1,58 @@
 import json
 import threading
+from unittest.mock import Mock
 
 import pytest
 
-from krita_relay import app
+from krita_relay import app, kernel
 from krita_relay.contract.wire import protocol
 from krita_relay.ops_client import OpsClient
 from socket_bridge import socket_bridge
+
+
+@pytest.mark.parametrize("response", ["eof", "timeout", "partial"])
+def test_close_error_preserves_sent_write_and_remote_evidence(runtime_env, capsys, monkeypatch, response):
+    stream = Mock()
+    stream.close.side_effect = OSError("close failed")
+    doc_id = "doc-" + "c" * 32 + "-1"
+    uid = "00000000-0000-0000-0000-0000000000ac"
+    calls = []
+
+    def receive(size):
+        request = protocol.decode(stream.sendall.call_args.args[0])
+        calls.append(request)
+        if request["op"] == "doc.info":
+            return protocol.encode(protocol.success(request["id"], {"document_id": doc_id}))
+        if response == "timeout":
+            raise TimeoutError
+        if response == "eof":
+            return b""
+        return protocol.encode(protocol.failure(request["id"], protocol.OPERATION_FAILED, "partly applied", details={
+            "outcome": "partial", "phase": "attach_filter_mask", "document_id": doc_id,
+            "created_uuids": [uid], "confirmed_undo_steps": 1, "undo_steps_unknown": False,
+        }))
+
+    def connect(request_id, deadline_mono):
+        client = OpsClient(request_id, deadline_mono)
+        client.socket = stream
+        return client
+
+    stream.recv.side_effect = receive
+    monkeypatch.setattr(kernel, "OpsClient", connect)
+    steps = [{"domain": "adjust", "command": "+monochrome"}]
+    assert app.main(["batch", "--steps", json.dumps(steps)]) == 1
+    details = json.loads(capsys.readouterr().out)["error"]["details"]
+    assert [request["op"] for request in calls] == ["doc.info", "filter.create_mask"]
+    stream.close.assert_called_once_with()
+    failed = details["failed_effect"]
+    assert failed["business_sent"] and failed["op_id"] == calls[-1]["id"]
+    assert failed["document_id"] == doc_id
+    if response == "partial":
+        assert failed["outcome"] == "partial" and failed["created_uuids"] == [uid]
+        assert details["confirmed_undo_steps"] == 1 and not details["undo_steps_unknown"]
+    else:
+        assert failed["outcome"] == "unknown" and failed["last_action_unknown"]
+        assert details["confirmed_undo_steps"] == 0 and details["undo_steps_unknown"]
 
 
 def test_valid_timeout_preserves_message_without_resending(tmp_path):

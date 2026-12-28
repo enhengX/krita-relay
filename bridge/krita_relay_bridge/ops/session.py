@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 
+from ..node_wrappers import child_nodes
 from .. import protocol
 from ..dispatch import OpError
 from ..qt_compat import QT_API
@@ -19,7 +20,7 @@ def _node_tree(node) -> dict:
         "visible": node.visible(), "opacity": node.opacity(),
         "blending_mode": node.blendingMode(), "locked": node.locked(),
         "bounds": _rect(node.bounds()),
-        "children": [_node_tree(c) for c in node.childNodes()],
+        "children": [_node_tree(c) for c in child_nodes(node)],
     }
 
 
@@ -44,7 +45,10 @@ def ops(ctx) -> dict:
                           "krita-relay and the Krita plugin")
         return {"protocol_version": protocol.PROTOCOL_VERSION,
                 "plugin_version": ctx.plugin_version,
-                "features": ["source_guard_v1", "local_recolor_v1"],
+                # V2 requires patch and mask digests. Advertising v1 would
+                # let an older CLI start a batch it cannot finish.
+                "features": ["source_guard_v1", "local_recolor_v2", "recolor_export_v1", "inline_sample_v1",
+                             "fast_png_v1"],
                 "krita_version": ctx.app().version(), "qt_api": QT_API}
 
     def doc_list(params):
@@ -55,6 +59,11 @@ def ops(ctx) -> dict:
 
     def doc_info(params):
         doc_id, doc = ctx.documents.resolve(params.get("document_id"))
+        summary_only = params.get("summary_only", False)
+        if not isinstance(summary_only, bool):
+            raise OpError(protocol.INVALID_PARAMS, "summary_only must be a boolean")
+        if summary_only:
+            return {"document_id": doc_id, "width": doc.width(), "height": doc.height()}
         selection, active = doc.selection(), doc.activeNode()
         return {
             **summary(doc_id, doc),
@@ -63,7 +72,7 @@ def ops(ctx) -> dict:
             "color_profile": doc.colorProfile(), "modified": doc.modified(),
             "active_layer": node_uuid(active) if active is not None else None,
             "selection": _rect(selection) if selection is not None else None,
-            "layers": [_node_tree(n) for n in doc.rootNode().childNodes()],
+            "layers": [_node_tree(n) for n in child_nodes(doc.rootNode())],
         }
 
     return {"hello": hello, "status": status, "doc.info": doc_info}

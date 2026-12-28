@@ -57,14 +57,21 @@ def test_unmounted_commands_and_unknown_flags_fail_during_parsing(args, capsys):
     assert output["error"]["code"] == "INVALID_PARAMS"
 
 
+def test_global_extraction_option_arity_matches_command_schemas():
+    expected = {flag for entry in mounted() for flag, kind, _ in app._parser_fields(entry.model)
+                if kind != "boolean"}
+    assert app._value_taking_options() == expected
+
+
 def test_parser_generates_schema_only_once_per_model_in_fresh_process():
     import subprocess
     import sys
 
     code = """
 from collections import Counter
+import json
 from pydantic import BaseModel
-from krita_relay.contract.registry.catalog import CATALOG
+from krita_relay.contract.registry.catalog import CATALOG, lookup
 
 counts = Counter()
 original = BaseModel.model_json_schema.__func__
@@ -75,6 +82,15 @@ def counted(cls, *args, **kwargs):
 
 BaseModel.model_json_schema = classmethod(counted)
 from krita_relay import app
+assert not counts
+assert app.main(["adjust", "+recolor", "--source-color", "#FF0000", "--target-color", "#00FF00", "--dry-run"]) == 0
+assert counts == {lookup("adjust", "+recolor").model: 1}
+
+# The batch can validate nested models whose own CLI schema was never requested.
+rect = dict(x=0, y=0, width=10, height=10)
+steps = [dict(domain="annotate", command="+shape", params=dict(items=[dict(kind="rect", rect=rect)]))]
+assert app.main(["batch", "--steps", json.dumps(steps), "--dry-run"]) == 0
+assert counts[lookup("annotate", "+shape").model] == 0
 app.build_parser()
 assert sum(counts.values()) <= len({entry.model for entry in CATALOG})
 assert max(counts.values()) == 1

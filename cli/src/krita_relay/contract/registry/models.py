@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import math
-import os
 from colorsys import rgb_to_hsv
-from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+from .file_paths import require_absolute_path, validate_export_format
 
 Anchor = Literal["top_left", "top", "top_right", "left", "center", "right",
                  "bottom_left", "bottom", "bottom_right"]
@@ -31,7 +31,7 @@ DEFAULT_HEAD_SIZE = 16.0
 
 
 class Params(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False, defer_build=True)
 
 
 class EmptyParams(Params):
@@ -71,11 +71,6 @@ class Point(Params):
 def _non_empty(value: str, field: str) -> None:
     if not value.strip():
         raise ValueError(f"{field} must not be empty")
-
-
-def _require_abs_path(value: str) -> None:
-    if "\0" in value or not Path(value).is_absolute():
-        raise ValueError("path must be absolute")
 
 
 def _check_doc_int(value: float, field: str) -> None:
@@ -245,7 +240,7 @@ class LayerImportParams(CoordParams, PlacementParams):
 
     @model_validator(mode="after")
     def validate_import(self):
-        _require_abs_path(self.path)
+        require_absolute_path(self.path)
         if self.name is not None:
             _non_empty(self.name, "name")
         if self.coord_space == "doc":
@@ -318,6 +313,9 @@ class ColorRangeParams(ColorAreaParams):
     def validate_match(self):
         if self.rect is None and self.source_color is None and not self.use_selection:
             raise ValueError("specify source_color, rect or use_selection")
+        # Half the smallest positive float32 (2**-149) rounds to zero.
+        if self.tolerance <= 2**-150:
+            raise ValueError("tolerance is too small for float32 hue matching")
         return self
 
 
@@ -605,18 +603,19 @@ class FilePathParams(Params):
 
     @model_validator(mode="after")
     def absolute_path(self):
-        _require_abs_path(self.path)
+        require_absolute_path(self.path)
         return self
 
 
 class FileExportParams(FilePathParams):
     path: str = Field(description="Absolute path ending in .png, .jpg or .jpeg")
     overwrite: bool = Field(default=False, description="Allow replacing an existing export destination")
+    fast_png: bool = Field(default=False, description="Use lossless PNG compression level 1 for faster export. "
+                           "Files may be larger.")
 
     @model_validator(mode="after")
     def export_format(self):
-        if os.path.splitext(self.path)[1].lower() not in {".png", ".jpg", ".jpeg"}:
-            raise ValueError("export path must end in .png, .jpg or .jpeg")
+        validate_export_format(self.path, self.fast_png)
         return self
 
 

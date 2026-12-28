@@ -4,6 +4,9 @@ import numpy as np
 
 from .pixels import INTEGER_MAX
 
+_BLOCK_PIXELS = 128 * 1024
+_NO_MATCH = "no visible pixels match source_color within the specified RGB tolerance and region"
+
 
 def sample_color(rgba, depth):
     pixel = rgba[0, 0]
@@ -46,12 +49,75 @@ def analyze(rgba, limit):
             "brightness": round(mean.item() * 255, 3), "contrast": round(stddev.item() * 255, 3)}
 
 
+def replace_native(bgra, *, source_color, target_color, tolerance, mask=None):
+    """Match native BGRA pixels, optionally blending by original U8 selection weights."""
+    if bgra.dtype not in (np.uint8, np.uint16) or bgra.ndim != 3 or bgra.shape[2] != 4:
+        raise ValueError("expected a U8 or U16 BGRA image")
+    if mask is not None and (mask.dtype != np.uint8 or mask.shape != bgra.shape[:2]):
+        raise ValueError("expected an aligned U8 selection")
+    # The original matcher rounds U16 samples to the nearest RGB8 code.
+    # Each code c covers 257*c +/- 128, clipped at black and white.
+    unit = 257 if bgra.itemsize == 2 else 1
+    maximum, half = 255 * unit, unit // 2
+    source = bytes.fromhex(source_color[1:])[::-1]
+    low = tuple(max(0, (v - tolerance) * unit - half) for v in source) + (1,)
+    high = tuple(min(maximum, (v + tolerance) * unit + half) for v in source) + (maximum,)
+    target = bytes.fromhex(target_color[1:])[::-1]
+    if mask is not None:
+        return _replace_selected(bgra, mask, low, high, target, unit)
+    matched = cv2.inRange(bgra, low, high).view(bool)
+    if not matched.any():
+        raise ValueError(_NO_MATCH)
+    out = bgra.copy()
+    for channel, value in enumerate(target):
+        np.copyto(out[..., channel], value * unit, where=matched)
+    return out
+
+
+def _replace_selected(bgra, mask, low, high, target, unit):
+    # Keep the original float32 blend and nearest-even rounding. Only the
+    # selected block and one color channel need float storage at a time.
+    height, width = mask.shape
+    rows = max(1, _BLOCK_PIXELS // width)
+    maximum = 255 * unit
+    normalized = np.frombuffer(target, np.uint8).astype(np.float32) / 255
+    out = bgra.copy()
+    found = False
+    for y in range(0, height, rows):
+        for x in range(0, width, _BLOCK_PIXELS):
+            area = np.s_[y:y + rows, x:x + _BLOCK_PIXELS]
+            selection = mask[area]
+            if not selection.any():
+                continue
+            src, dst = bgra[area], out[area]
+            matched = cv2.inRange(src, low, high).view(bool)
+            matched &= selection > 0
+            if not matched.any():
+                continue
+            found = True
+            if np.all(selection == 255):
+                for channel, value in enumerate(target):
+                    np.copyto(dst[..., channel], value * unit, where=matched)
+                continue
+            weight = np.divide(selection, 255, dtype=np.float32)
+            for channel, value in enumerate(normalized):
+                samples = np.divide(src[..., channel], maximum, dtype=np.float32)
+                samples += (value - samples) * weight
+                np.clip(samples, 0, 1, out=samples)
+                np.multiply(samples, maximum, out=samples)
+                np.rint(samples, out=samples)
+                np.copyto(dst[..., channel], samples, where=matched, casting="unsafe")
+    if not found:
+        raise ValueError(_NO_MATCH)
+    return out
+
+
 def replace_color(rgba, *, source_color, target_color, tolerance, mask=None):
     matched = _match(rgba, source_color, tolerance).astype(bool)
     if mask is not None:
         matched &= mask > 0
     if not matched.any():
-        raise ValueError("no visible pixels match source_color within the specified RGB tolerance and region")
+        raise ValueError(_NO_MATCH)
     target = np.array(list(bytes.fromhex(target_color[1:])), dtype=np.float32) / 255
     out = rgba.copy()
     rgb = out[..., :3]

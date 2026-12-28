@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from krita_relay.contract.wire import protocol
-from .domain_helpers import resolve_ref_rect
+from .domain_helpers import document_summary, resolve_ref_rect
 from .imaging import coords, geom
 
 
@@ -13,7 +13,7 @@ def execute(command, params, *, bridge, target, layer, deadline_mono):
     if command == "+crop":
         return _crop(params, bridge, target, deadline_mono)
     if command == "+resize-canvas":
-        info = bridge.call("doc.info", target)
+        info = document_summary(bridge, target)
         rect = geom.canvas_rect(info["width"], info["height"], params["width"], params["height"], params["anchor"])
         protocol.remaining(deadline_mono)
         result = bridge.call("doc.resize_canvas", {"document_id": info["document_id"],
@@ -21,7 +21,7 @@ def execute(command, params, *, bridge, target, layer, deadline_mono):
     elif command == "+scale":
         w, h = params["width"], params["height"]
         if w is None or h is None:
-            info = bridge.call("doc.info", target)
+            info = document_summary(bridge, target)
             target = {"document_id": info["document_id"]}
             w = w or max(1, round(info["width"] * h / info["height"]))
             h = h or max(1, round(info["height"] * w / info["width"]))
@@ -43,7 +43,7 @@ def _crop(params, bridge, target, deadline_mono):
             raise protocol.OpError(protocol.INVALID_PARAMS, str(exc)) from None
         rectangle = {"x": rx, "y": ry, "width": rw, "height": rh}
     else:
-        info = bridge.call("doc.info", target)
+        info = document_summary(bridge, target)
         target = {"document_id": info["document_id"]}
         w, h = (float(part) for part in params["aspect_ratio"].split(":"))
         rect = geom.aspect_crop(info["width"], info["height"], w / h, params["anchor"])

@@ -121,6 +121,9 @@ class FakeNode:
     def setSelection(self, selection):
         self.source = selection
 
+    def selection(self):
+        return self.source
+
     def setBlendingMode(self, value):
         self._blending = value
         if self._doc is not None:
@@ -142,10 +145,13 @@ class FakeNode:
             return self.source.pixelData(x, y, w, h)
         if self.type() == "filtermask" and self.source is not None:
             return QByteArray(b"\xff" * (w * h))
-        return self.pixels
+        return self._read_pixels(x, y, w, h)
 
     def projectionPixelData(self, x, y, w, h):
         self.projection_reads += 1
+        return self._read_pixels(x, y, w, h)
+
+    def _read_pixels(self, x, y, w, h):
         bx, by, bw, bh = self._bounds
         bpp = 4 * {"U8": 1, "U16": 2, "F16": 2, "F32": 4}.get(self._color[1], 1)
         if len(self.pixels) == bw * bh * bpp and (x, y, w, h) != self._bounds and bw > 0 and bh > 0:

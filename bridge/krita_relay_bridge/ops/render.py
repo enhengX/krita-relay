@@ -9,6 +9,7 @@ import math
 from PyQt5.QtCore import QBuffer, QIODevice, QRect, QRectF, Qt
 from PyQt5.QtGui import QBrush, QPainter, QPen
 
+from ..node_wrappers import child_nodes
 from .. import protocol
 from ..dispatch import OpError
 from ..qt_compat import QColor, QImage, KEEP_ASPECT_RATIO, QSize, SMOOTH_TRANSFORMATION
@@ -113,7 +114,7 @@ def _layer_projection(app, node, color, pixel_bytes, x, y, width, height):
     model, depth, profile = color
     with scratch_document(app, width, height, "layer-preview", model, depth, profile, 72.0) as scratch:
         root = scratch.rootNode()
-        for background in root.childNodes():
+        for background in child_nodes(root):
             background.remove()
         layer = scratch.createNode("isolated projection", "paintlayer")
         if layer is None or not layer.setPixelData(data, 0, 0, width, height) or not root.addChildNode(layer, None):

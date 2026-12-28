@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+from ..node_wrappers import child_nodes
 from .. import protocol
 from . import undo
 from .common import node_uuid
@@ -76,7 +77,7 @@ def _history(ctx, doc):
 
 
 def attachment_before(ctx, doc, parent, node, anchor, kind) -> Attachment:
-    old = [node_uuid(n) for n in parent.childNodes()]
+    old = [node_uuid(n) for n in child_nodes(parent)]
     index = len(old) if anchor is None else old.index(node_uuid(anchor)) + 1
     return Attachment(node_uuid(parent), node_uuid(node), old, index, kind, _history(ctx, doc), parent, node)
 
@@ -90,8 +91,8 @@ def _observe(doc, snapshot: Attachment):
             parents.append(item)
         if uid == snapshot.node_id:
             matches.append(item)
-        stack.extend(item.childNodes())
-    observed = [node_uuid(n) for n in parents[0].childNodes()] if len(parents) == 1 else None
+        stack.extend(child_nodes(item))
+    observed = [node_uuid(n) for n in child_nodes(parents[0])] if len(parents) == 1 else None
     return observed, matches
 
 
@@ -106,10 +107,15 @@ def _matches(snapshot: Attachment, observed, matches):
     return parent is not None and parent == snapshot.parent and node_uuid(parent) == snapshot.parent_id
 
 
-def _confirmed_add(ctx, before, after):
+def _confirmed_add(ctx, doc, before, after):
     if before is None or after is None or after[0] != before[0] + 1 or after[2] != after[0]:
         return False
     try:
+        # At capacity a second Add Layer can evict an entry and still advance
+        # the cursor by just one. Redo entries also prove a capacity floor.
+        capacity = ctx.undo_capacity(doc) if ctx.undo_capacity is not None else 1
+        if after[0] >= max(before[2], capacity):
+            return False
         translate = getattr(ctx.app(), "krita_i18nc", None)
         expected = translate("(qtundo-format)", "Add Layer") if translate else "Add Layer"
         return bool(expected) and after[1] == expected
@@ -127,9 +133,9 @@ def _live_document(ctx, doc, document_id):
 def recheck_layer(ctx, doc, effect: WriteEffect, *, lowered=False):
     """A second native action and view restoration can dispatch user edits."""
     effect.phase = "recheck_attachments"
+    doc = _live_document(ctx, doc, effect.document_id)
     first = effect.first_layer
     if lowered:
-        doc = _live_document(ctx, doc, effect.document_id)
         first = first._replace(index=0)
     if not _matches(first, *_observe(doc, first)):
         ctx.documents.history.for_document(effect.document_id).mark_unknown()
@@ -151,7 +157,7 @@ def verify_attachment(ctx, doc, effect: WriteEffect, snapshot: Attachment, accep
         raise protocol.OpError(protocol.OPERATION_FAILED, "Cannot verify attachment. Inspect the layer tree.")
     effect.created.append(snapshot.node_id)
     effect.pending = False
-    confirmed = _confirmed_add(ctx, snapshot.history, after)
+    confirmed = _confirmed_add(ctx, current, snapshot.history, after)
     if confirmed:
         effect.steps += 1
     else:

@@ -1,6 +1,7 @@
 """Translate layer commands to Bridge operations with fixed targets."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from krita_relay.contract.wire import protocol
@@ -63,7 +64,10 @@ def _import_layer(info, params, bridge, deadline_mono):
 
     scale = params["scale"]
     height, width = rgba.shape[:2]
-    new_w, new_h = (max(1, round(width * scale)), max(1, round(height * scale))) if scale != 1.0 else (width, height)
+    scaled_w, scaled_h = width * scale, height * scale
+    if not math.isfinite(scaled_w) or not math.isfinite(scaled_h):
+        raise protocol.OpError(protocol.INVALID_PARAMS, "Scaled image exceeds pixel buffer limits")
+    new_w, new_h = max(1, round(scaled_w)), max(1, round(scaled_h))
     convert = info["color_profile"] != pixels.SRGB_PROFILE
     wire_depth = depth
     if convert:

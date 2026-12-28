@@ -9,8 +9,8 @@ from krita_relay_bridge.documents import DocumentRegistry
 from krita_relay_bridge.ops import OpContext, build_ops
 from krita_relay_bridge.ops import undo
 
-from .fakes import (FakeApp, FakeDocument, FakeLayerWindow, FakeNode, FakeUndoStack, FakeView,
-                    FakeWindow, make_context, make_ops, single_document)
+from .fakes import (FakeApp, FakeDocument, FakeLayerWindow, FakeNode, FakeUndoStack, FakeUndoView, FakeView,
+                    FakeWindow, KisNodeModel, make_context, make_ops, single_document)
 
 
 def setup(done=("Rotate Image", "Apply Filter")):
@@ -24,6 +24,108 @@ def setup(done=("Rotate Image", "Apply Filter")):
                               plugin_version="0.1.0"))
     doc_id = ops["status"]({})["documents"][0]["document_id"]
     return ops, doc_id, window, view, stack
+
+
+def _history_dock(view):
+    return SimpleNamespace(objectName=lambda: "History", inherits=lambda kind: kind == "HistoryDock",
+                           widget=lambda: view)
+
+
+def test_native_history_uses_current_history_dock_without_full_widget_traversal():
+    doc = FakeDocument()
+    app = single_document(doc)
+    window = app.windows()[0]
+    window.findChildren = lambda kind: pytest.fail("unexpected full widget scan")
+    view = FakeUndoView(["Crop"], [])
+    docks = [SimpleNamespace(objectName=lambda: "PresetHistory"), _history_dock(view)]
+    window.dockers = lambda: docks
+    assert undo.native_history(app, doc) == (1, "Crop", 1)
+    view.done.append("Rotate")
+    assert undo.native_history(app, doc) == (2, "Rotate", 2)
+    docks[-1] = _history_dock(FakeUndoView(["Add Layer"], ["Filter"]))
+    assert undo.native_history(app, doc) == (1, "Add Layer", 2)
+    assert undo.native_history(app, FakeDocument()) is None
+
+
+@pytest.mark.parametrize("bad", ["name", "kind", "duplicate", "widget", "index", "deleted", "unavailable"])
+def test_native_history_falls_back_when_the_dock_cannot_be_verified(bad):
+    doc = FakeDocument()
+    app = single_document(doc, FakeUndoStack(["Crop"]))
+    window = app.windows()[0]
+    view = FakeUndoView(["Stale"], [])
+    dock = _history_dock(view)
+
+    def deleted():
+        raise RuntimeError("wrapped object was deleted")
+
+    window.dockers = lambda: [dock]
+    if bad == "name":
+        dock.objectName = lambda: "PresetHistory"
+    elif bad == "kind":
+        dock.inherits = lambda kind: False
+    elif bad == "duplicate":
+        window.dockers = lambda: [dock, _history_dock(view)]
+    elif bad == "widget":
+        view.inherits = lambda kind: False
+    elif bad == "index":
+        view.currentIndex = QModelIndex
+    elif bad == "deleted":
+        dock.widget = deleted
+    elif bad == "unavailable":
+        window.dockers = deleted
+    assert undo.native_history(app, doc) == (1, "Crop", 1)
+
+
+def _layer_dock(model):
+    return SimpleNamespace(objectName=lambda: "KisLayerBox", inherits=lambda kind: kind == "LayerBox",
+                           children=lambda: [object(), model])
+
+
+def test_active_layer_uses_fresh_dock_model_and_preserves_activation_order(monkeypatch):
+    layer = FakeNode("Only")
+    doc = FakeDocument(layers=[layer], active_node=layer)
+    trace = []
+    window = FakeLayerWindow([FakeView(doc)], trace)
+    window.findChildren = lambda kind: pytest.fail("unexpected full widget scan")
+    app = FakeApp([doc], windows=[window])
+    monkeypatch.setattr(undo, "_sync_tool_canvas", lambda win: trace.append(("sync", win, doc.activeNode())))
+    for _ in range(2):
+        trace = []
+        dock = _layer_dock(KisNodeModel(window, trace))
+        window.dockers = lambda: [dock]
+        undo.sync_active_view(app)
+        assert trace == [("clear", doc, QModelIndex(), False, 0x0101), ("sync", window, None)]
+        assert doc.activeNode() is layer
+
+
+@pytest.mark.parametrize("bad", ["name", "type", "duplicate", "missing", "ambiguous", "deleted"])
+def test_active_layer_scans_window_if_dock_or_model_is_unreliable(bad):
+    layer = FakeNode("Only")
+    doc = FakeDocument(layers=[layer], active_node=layer)
+    trace, wrong = [], []
+    window = FakeLayerWindow([FakeView(doc)], trace)
+    model = KisNodeModel(window, wrong)
+    dock = _layer_dock(model)
+    window.dockers = lambda: [dock]
+
+    def deleted():
+        raise RuntimeError("wrapped object was deleted")
+
+    if bad == "name":
+        dock.objectName = lambda: "Other"
+    elif bad == "type":
+        dock.inherits = lambda kind: False
+    elif bad == "duplicate":
+        window.dockers = lambda: [dock, _layer_dock(model)]
+    elif bad == "missing":
+        dock.children = lambda: []
+    elif bad == "ambiguous":
+        dock.children = lambda: [model, KisNodeModel(window, wrong)]
+    elif bad == "deleted":
+        dock.children = deleted
+    undo.sync_active_view(FakeApp([doc], windows=[window]))
+    assert trace == [("clear", doc, QModelIndex(), False, 0x0101)] and not wrong
+    assert doc.activeNode() is layer
 
 
 def test_state_shows_target_view_then_restores_previous_and_shows_command_names():

@@ -8,6 +8,9 @@ import re
 import sys
 from pathlib import Path
 
+from ..node_wrappers import child_nodes, view_nodes
+from PyQt5.QtCore import QUuid
+
 from .. import protocol
 from ..dispatch import OpError
 from ..qt_compat import QColor
@@ -41,7 +44,7 @@ def require_cache_output_path(ctx, path, subdir: str, *, label: str = "out_path"
     return checked
 
 
-def write_private_bytes(path: str, data: bytes) -> None:
+def write_private_bytes(path: str, data: bytes | memoryview) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags, 0o600)
@@ -52,7 +55,8 @@ def write_private_bytes(path: str, data: bytes) -> None:
             os.close(fd)
             raise
         with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
+            if stream.write(data) != len(data):
+                raise OSError("Incomplete pixel exchange write")
     except OSError as exc:
         raise OpError(protocol.INVALID_PARAMS, f"cannot write {path}: {exc}") from None
 
@@ -75,6 +79,25 @@ def node_uuid(node) -> str:
     return node.uniqueId().toString().strip("{}")
 
 
+def _native_node(doc, wanted):
+    # Look up canonical IDs inside the current document only. Qt accepts
+    # spellings (e.g. uppercase) that the legacy search treats as names.
+    if len(wanted) != 36:
+        return None
+    try:
+        lookup = getattr(doc, "nodeByUniqueID", None)
+        if callable(lookup):
+            uid = QUuid(wanted)
+            if not uid.isNull() and uid.toString().strip("{}") == wanted:
+                node = lookup(uid)
+                if node is not None and node_uuid(node) == wanted:
+                    return node
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        # Older libkis versions can lack a usable QUuid binding.
+        pass
+    return None
+
+
 def find_node(doc, layer):
     """Find a layer by UUID or unique name; defaults to the active layer when layer is None."""
     if layer is None:
@@ -88,14 +111,17 @@ def find_node(doc, layer):
     root = doc.rootNode()
     if node_uuid(root) == wanted:
         return root
-    named, stack = [], list(root.childNodes())
+    found = _native_node(doc, wanted)
+    if found is not None:
+        return found
+    named, stack = [], list(child_nodes(root))
     while stack:
         node = stack.pop()
         if node_uuid(node) == wanted:
             return node
         if node.name() == layer:
             named.append(node)
-        stack.extend(node.childNodes())
+        stack.extend(child_nodes(node))
     if len(named) == 1:
         return named[0]
     if named:
@@ -131,7 +157,7 @@ def resolve_placement(doc, params):
     parent = anchor.parentNode() if anchor is not None else doc.rootNode()
     if not ancestors_unlocked(parent):
         raise OpError(protocol.OPERATION_FAILED, "the destination or one of its ancestors is locked")
-    siblings = parent.childNodes()
+    siblings = child_nodes(parent)
     if position == "bottom" and siblings:
         return parent, siblings[0], True
     if position == "below":
@@ -144,7 +170,7 @@ def at_index(node, parent, index):
     actual_parent = node.parentNode()
     if actual_parent is None or node_uuid(actual_parent) != node_uuid(parent):
         return False
-    children = parent.childNodes()
+    children = child_nodes(parent)
     return 0 <= index < len(children) and node_uuid(children[index]) == node_uuid(node)
 
 
@@ -152,7 +178,7 @@ def selected_nodes(app, doc):
     from .undo import active_target_view
 
     view = active_target_view(app, doc)
-    return view.selectedNodes() if view is not None else []
+    return view_nodes(view) if view is not None else []
 
 
 def restore_active_node(doc, previous):
@@ -217,6 +243,8 @@ def insert_node(ctx, doc_id, doc, placement, make_node, *, deadline_mono=None,
         # Once attached, a fill layer still needs its generator even after expiry.
         if after_add is not None:
             after_add(node)
+            # setActiveNode and initialization can synchronously dispatch edits.
+            recheck_layer(ctx, doc, effect)
         effect.applied = not (needs_lower or effect.needs_mask)
         effect.phase = "finish_layer"
         check_deadline(deadline_mono, doc_id, effect.steps)
@@ -263,7 +291,10 @@ def write_result(ctx, doc_id: str, doc, steps: int, *, edited=True, verify=None,
         try:
             with document_in_front(app, doc, ctx.process_events, sync_on_switch=edited):
                 result["undo_command"] = top_command(app)
-                native = native_history(app, doc)
+                # Verified attachments read the live cursor after view restoration.
+                # Avoid a duplicate traversal of the entire Qt widget tree here.
+                if verify is None:
+                    native = native_history(app, doc)
         except Exception as exc:
             native = None
             log.debug("top_command lookup failed for %s", doc_id, exc_info=True)

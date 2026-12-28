@@ -96,6 +96,8 @@ If a write fails, inspect `error.details` or, for a batch, `error.details.failed
 
 Batch `completed`, `results` and `undo_steps` cover completed steps only. `confirmed_undo_steps` is a lower bound across the batch, including the failed step. If `undo_steps_unknown` is true, the total is uncertain. Never replay a write or undo automatically.
 
+For faster PNG export, use `krita-relay file +export --path /absolute/result.png --fast-png`. In a batch, set `"fast_png": true` in that export step's `params`. Compression level 1 is lossless and may produce larger files. Speed varies by image. Omit the flag for Krita's defaults. If the Bridge lacks `fast_png_v1`, run `krita-relay bridge install` and restart Krita before using this option.
+
 <details>
 <summary>Show editing commands</summary>
 

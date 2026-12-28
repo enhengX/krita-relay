@@ -32,7 +32,7 @@ def run(peer, command, params):
 def test_geometry_combination_binds_first_document(command, params, op, expected):
     peer = GeometryPeer()
     run(peer, command, params)
-    assert peer.calls == [("doc.info", {"document_id": None}), (op, {"document_id": "fixed-doc", **expected})]
+    assert peer.calls == [("doc.info", {"document_id": None, "summary_only": True}), (op, {"document_id": "fixed-doc", **expected})]
 
 
 def test_orient_rotate_and_flip_forward_wire_ops():

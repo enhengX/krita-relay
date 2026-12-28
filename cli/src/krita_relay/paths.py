@@ -4,7 +4,6 @@ import os
 import shutil
 import sys
 import time
-import tempfile
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from krita_relay.contract.wire import protocol
@@ -87,6 +86,8 @@ class PixelCleanupError(protocol.OpError):
 
 @contextmanager
 def pixel_exchange():
+    import tempfile
+
     prepare_paths()
     directory = Path(tempfile.mkdtemp(prefix="req-", dir=cache_dir() / "pixels"))
     paths = []

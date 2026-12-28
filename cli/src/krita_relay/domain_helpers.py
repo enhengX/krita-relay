@@ -1,23 +1,27 @@
 """Shared CLI domain helpers for node lookup, RGBA checks, coordinates, and pixels."""
 from __future__ import annotations
 
-import tempfile
+import re
 
 from krita_relay.contract.wire import protocol
-from .imaging import coords
 
 GUARDED_COMMANDS = ("+recolor", "+replace-color")
+_LAYER_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
 
 
-def find_node(info: dict, layer: str | None) -> dict:
-    if layer is None:
+def find_node(info: dict, layer: str | None, *, strict_uuid=False) -> dict:
+    active = layer is None
+    if active:
         layer = info["active_layer"]
+    wanted = layer.strip("{}") if layer else None
+    # A guarded edit must not turn a stale UUID into an unrelated layer name.
+    id_only = strict_uuid and (active or _LAYER_UUID.fullmatch(wanted or "") is not None)
     stack, named = list(info["layers"]), []
     while stack:
         node = stack.pop()
-        if layer is not None and node["uuid"] == layer.strip("{}"):
+        if wanted and (node["uuid"] == wanted or (id_only and node["uuid"].lower() == wanted.lower())):
             return node
-        if node["name"] == layer:
+        if not id_only and node["name"] == layer:
             named.append(node)
         stack.extend(node["children"])
     if len(named) == 1:
@@ -57,17 +61,34 @@ def resolve_placement(info: dict, params: dict, *, default_above_uuid: str | Non
 def resolve_ref_rect_from_info(info: dict, params: dict):
     if params["coord_space"] == "doc":
         return None
+    from .imaging import coords
+
     return coords.resolve_ref_rect(
         params.get("coord_region"), doc_size=(info["width"], info["height"]),
     )
 
 
+def document_summary(bridge, target, *, id_only=False):
+    # Older Bridge versions ignore the hint and return a superset.
+    info = bridge.call("doc.info", {**target, "summary_only": True})
+    expected = target.get("document_id")
+    actual = info.get("document_id") if isinstance(info, dict) else None
+    if (not isinstance(actual, str) or not actual.strip()
+            or (protocol.DOCUMENT_ID.fullmatch(expected or "") and expected != actual)):
+        raise protocol.OpError(protocol.PROTOCOL_MISMATCH, "Bridge did not resolve the requested document")
+    if not id_only and any(type(info.get(k)) is not int or info[k] <= 0 for k in ("width", "height")):
+        raise protocol.OpError(protocol.PROTOCOL_MISMATCH, "Bridge returned invalid document dimensions")
+    return info
+
+
 def resolve_ref_rect(bridge, target: dict, params: dict):
     if params["coord_space"] == "doc":
         return None, target
+    from .imaging import coords
+
     if params.get("coord_region") is not None:
         return coords.resolve_ref_rect(params["coord_region"]), target
-    info = bridge.call("doc.info", target)
+    info = document_summary(bridge, target)
     return (
         coords.resolve_ref_rect(doc_size=(info["width"], info["height"])),
         {"document_id": info["document_id"]},
@@ -83,7 +104,7 @@ def check_region_budget(width: int, height: int, bytes_per_pixel: int) -> None:
         raise protocol.OpError(protocol.INVALID_PARAMS, str(exc)) from None
 
 
-def read_pixels(bridge, doc_id, source, region, src_path, deadline_mono):
+def read_pixels(bridge, doc_id, source, region, src_path, deadline_mono, *, native=False):
     from .imaging import pixels
 
     protocol.remaining(deadline_mono)
@@ -92,13 +113,16 @@ def read_pixels(bridge, doc_id, source, region, src_path, deadline_mono):
     })
     protocol.remaining(deadline_mono)
     try:
-        return pixels.decode(src_path, meta), meta
+        read = pixels.native_array if native else pixels.decode
+        return read(src_path, meta), meta
     except (ValueError, MemoryError) as exc:
         raise protocol.OpError(protocol.OPERATION_FAILED, f"Could not decode layer pixels: {exc}") from None
 
 
 def create_paint_layer(bridge, doc_id, name, rgba, origin, fmt, placement, dst_path, deadline_mono, *,
-                       mask_source=False, source_guard=None, local_recolor=False, hide_mask=None):
+                       mask_source=False, source_guard=None, local_recolor=False, hide_mask=None, with_export_check=False):
+    from hashlib import sha256
+
     from .imaging import pixels
 
     if (local_recolor and (source_guard is None or mask_source)) or (hide_mask is not None and not local_recolor):
@@ -109,7 +133,13 @@ def create_paint_layer(bridge, doc_id, name, rgba, origin, fmt, placement, dst_p
     out_meta = {**fmt, **bounds}
     protocol.remaining(deadline_mono)
     try:
-        dst_path.write_bytes(pixels.encode(rgba, out_meta))
+        data = pixels.native_buffer(rgba, out_meta) if local_recolor else pixels.encode(rgba, out_meta)
+        if local_recolor:
+            # Bind the computed buffer, never a re-read of the exchange file.
+            out_meta["sha256"] = sha256(data).hexdigest()
+        if dst_path.write_bytes(data) != len(data):
+            raise OSError("Incomplete paint layer")
+        del data
     except (ValueError, MemoryError) as exc:
         raise protocol.OpError(protocol.OPERATION_FAILED, f"Could not encode pixels: {exc}") from None
     protocol.remaining(deadline_mono)
@@ -122,13 +152,17 @@ def create_paint_layer(bridge, doc_id, name, rgba, origin, fmt, placement, dst_p
     }
     if source_guard is not None:
         payload["source_guard"] = source_guard
+    if with_export_check:
+        payload["with_export_check"] = True
     if hide_mask is not None:
+        import tempfile
+
         # pixel_exchange owns this directory and removes all three files together.
         try:
             with tempfile.NamedTemporaryFile(dir=dst_path.parent, prefix="hide-", suffix=".bin", delete=False) as f:
                 if f.write(hide_mask) != len(hide_mask):
                     raise OSError("Incomplete mask")
-                payload["hide_mask"] = {**bounds, "path": f.name}
+                payload["hide_mask"] = {**bounds, "path": f.name, "sha256": sha256(hide_mask).hexdigest()}
         except OSError:
             raise protocol.OpError(protocol.OPERATION_FAILED, "Cannot prepare the source mask") from None
         protocol.remaining(deadline_mono)

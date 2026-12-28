@@ -838,7 +838,8 @@ def test_recolor_mask_protocol(tmp_path, monkeypatch, make_symlink, fault):
     box = dict(x=5, y=6, width=3, height=1)
     params = dict(document_id=meta["document_id"], source_guard=meta["source_guard"],
                   above=LAYER_UUID, type="recolor_patch", name="Patch",
-                  pixels={**FORMAT, **box, "path": str(dst)}, hide_mask={**box, "path": str(hide)})
+                  pixels={**FORMAT, **box, "path": str(dst), "sha256": hashlib.sha256(dst.read_bytes()).hexdigest()},
+                  hide_mask={**box, "path": str(hide), "sha256": hashlib.sha256(hide.read_bytes()).hexdigest()})
     if fault == "offset":
         params["hide_mask"]["x"] += 1
     if fault == "missing":
@@ -888,11 +889,12 @@ def test_recolor_opaque_inverted_selection(tmp_path, fault):
     green = bytes([0, 255, 0, 255])
     dst.write_bytes(green + (green if fault == "hole" else bytes(4)) + green)
     req = dict(document_id=meta["document_id"], source_guard=meta["source_guard"], above=LAYER_UUID,
-               type="recolor_patch", name="Patch", pixels={**FORMAT, **bounds, "path": str(dst)})
+               type="recolor_patch", name="Patch",
+               pixels={**FORMAT, **bounds, "path": str(dst), "sha256": hashlib.sha256(dst.read_bytes()).hexdigest()})
     if fault == "empty_mask":
         hide = tmp_path / "hide.bin"
         hide.write_bytes(bytes(3))
-        req["hide_mask"] = {**bounds, "path": str(hide)}
+        req["hide_mask"] = {**bounds, "path": str(hide), "sha256": hashlib.sha256(hide.read_bytes()).hexdigest()}
     if fault == "reopen":
         replacement = FakeDocument(name=doc.name())
         app.docs, app.active, app._windows = [replacement], replacement, []
@@ -959,3 +961,34 @@ def test_recolor_first_exchange_u16(tmp_path, monkeypatch):
     assert calls == [(20, 30, 256, 256)]
     assert src.stat().st_size == 512 * 1024 == (4096 * 4096 * 8) // 256
     assert sel.stat().st_size == 64 * 1024
+
+
+def test_patch_guard_passes_verified_projection_without_copying_entire_layer(tmp_path, monkeypatch):
+    from krita_relay_bridge.ops.source_guard import resolve_guard
+
+    class Projection(bytearray):
+        def __bytes__(self):
+            pytest.fail("The guard copied the full projection before validating blocks")
+
+    layer = FakeNode("Photo", uuid=LAYER_UUID, bounds=(0, 0, 2, 1), pixels=RED * 2)
+    ctx = make_context(single_document(FakeDocument(layers=[layer], active_node=layer)))
+    guard = build_ops(ctx)["node.read_pixels"]({
+        "out_path": str(tmp_path / "read"), "layer": LAYER_UUID, "guard_source": True})["source_guard"]
+    projection = Projection(RED * 2)
+    monkeypatch.setattr(layer, "projectionPixelData", lambda *args: projection)
+    seen = []
+
+    def verify(data, weights):
+        assert isinstance(data, memoryview) and data.readonly and data.obj is projection
+        assert data.format == "B" and weights is None
+        seen.append(data.tobytes())
+
+    resolve_guard(ctx, guard, check_patch=verify)
+    assert seen == [RED * 2]
+    projection.append(0)  # No exported view should survive the synchronous callback.
+    projection.pop()
+    projection[-1] ^= 1
+    with pytest.raises(OpError) as error:
+        resolve_guard(ctx, guard, check_patch=verify)
+    assert error.value.code == protocol.STALE_SOURCE
+    assert len(seen) == 1

@@ -42,7 +42,12 @@ def _native_format(meta, *, encoding=False):
 
 
 def decode(data: bytes | Path, meta: dict) -> np.ndarray:
-    """Decode native bytes, or validate an exchange file's size before reading it."""
+    """Decode the native bytes to floating-point RGBA."""
+    return to_rgba(native_array(data, meta), meta)
+
+
+def native_array(data: bytes | Path, meta: dict) -> np.ndarray:
+    """Bound the exchange read and keep the same buffer for hashing and decoding."""
     depth, _, dtype = _native_format(meta)
     width, height = meta.get("width"), meta.get("height")
     expected = pixel_size(width, height, 4 * dtype.itemsize)
@@ -51,16 +56,38 @@ def decode(data: bytes | Path, meta: dict) -> np.ndarray:
         if size != expected:
             raise ValueError(f"expected {expected} bytes for {width}x{height} {depth}, got {size}")
         with data.open("rb") as source:
-            data = source.read(expected)
+            data = source.read(expected + 1)
     if len(data) != expected:
         raise ValueError(f"expected {expected} bytes for {width}x{height} {depth}, got {len(data)}")
-    native = np.frombuffer(data, dtype).reshape(height, width, 4)
+    return np.frombuffer(data, dtype).reshape(height, width, 4)
+
+
+def to_rgba(native: np.ndarray, meta: dict) -> np.ndarray:
+    depth = meta["color_depth"]
     if depth not in INTEGER_MAX:
         return native.astype(np.float32)
     rgba = np.empty(native.shape, dtype=np.float32)
     for channel, source in enumerate(BGRA):
         np.divide(native[..., source], INTEGER_MAX[depth], dtype=np.float32, out=rgba[..., channel])
     return rgba
+
+
+def quantize_bgra(rgba: np.ndarray, depth: str) -> np.ndarray:
+    """Convert normalized float RGBA to Krita's integer BGRA exactly once."""
+    if depth not in INTEGER_MAX or rgba.dtype.kind != "f" or rgba.ndim != 3 or rgba.shape[2] != 4:
+        raise ValueError("expected floating-point RGBA for a U8 or U16 output")
+    pixel_size(rgba.shape[1], rgba.shape[0], 4 * DTYPES[depth].itemsize)
+    return _quantize_unit(rgba, DTYPES[depth], INTEGER_MAX[depth], BGRA)
+
+
+def native_buffer(bgra: np.ndarray, meta: dict) -> memoryview:
+    """Expose a bounded, contiguous patch without a second encoding or bytes copy."""
+    depth, _, dtype = _native_format(meta)
+    width, height = meta["width"], meta["height"]
+    pixel_size(width, height, 4 * dtype.itemsize)
+    if depth not in INTEGER_MAX or bgra.dtype != dtype or bgra.shape != (height, width, 4):
+        raise ValueError("expected matching native BGRA dimensions and depth")
+    return memoryview(np.ascontiguousarray(bgra)).cast("B")
 
 
 def encode(rgba: np.ndarray, meta: dict) -> bytes:

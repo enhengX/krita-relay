@@ -1,15 +1,17 @@
 """Read native layer pixels and add pixel patches as paint layers."""
 from __future__ import annotations
 
+from ..node_wrappers import child_nodes, view_nodes
 from .. import protocol
 from ..dispatch import OpError
 from ..qt_compat import QByteArray
 from .common import (find_node, insert_node, node_uuid, require_abs_path, require_cache_output_path,
                      resolve_placement, scratch_document, write_private_bytes, write_result)
-from .outcomes import WriteEffect, attachment_before, verify_attachment
+from .outcomes import WriteEffect, attachment_before, recheck_layer, verify_attachment
 from .recolor import composite_risks, read_recolor_file, validate_recolor_pixels
-from .source_guard import capture_guard, resolve_guard
-from .undo import check_deadline
+from .source_guard import (capture_guard, finish_recolor, mask_pixels, resolve_guard, selection_geometry,
+                           source_pixels_digest)
+from .undo import active_target_view, check_deadline, native_history, top_command
 
 SRGB_PROFILE = "sRGB-elle-V2-srgbtrc.icc"
 BYTES_PER_CHANNEL = {"U8": 1, "U16": 2, "F16": 2, "F32": 4}
@@ -69,19 +71,6 @@ def _intersect(region, clip, empty_message):
     return left, top, right - left, bottom - top
 
 
-def _selection_region(selection, region):
-    sx, sy = selection.x(), selection.y()
-    # An inverted selection may include the entire exterior of its bounds.
-    try:
-        outside = bytes(selection.pixelData(sx - 1, sy - 1, 1, 1))
-    except (TypeError, RuntimeError, OverflowError, ValueError):
-        return region
-    if outside != b"\x00":
-        return region
-    return _intersect(region, (sx, sy, selection.width(), selection.height()),
-                      "no visible pixels in the specified selection and layer")
-
-
 def convert_pixels(app, doc, raw, w, h, depth, profile, target, name):
     target_cs = (target["color_model"], target["color_depth"], target["color_profile"])
     if target_cs == ("RGBA", depth, profile):
@@ -89,7 +78,7 @@ def convert_pixels(app, doc, raw, w, h, depth, profile, target, name):
     expected = w * h * target["bytes_per_pixel"]
     with scratch_document(app, w, h, f"{name}-convert", "RGBA", depth, profile, doc.xRes()) as scratch:
         root = scratch.rootNode()
-        for child in list(root.childNodes()):
+        for child in list(child_nodes(root)):
             child.remove()
         layer = scratch.createNode(name, "paintlayer")
         if layer is None or not layer.setPixelData(QByteArray(raw), 0, 0, w, h):
@@ -125,8 +114,9 @@ def _initial_pixels(ctx, doc, pixels, convert, *, recolor=False):
         pixel_size(w, h, target["bytes_per_pixel"])
     expected = pixel_size(w, h, fmt["bytes_per_pixel"])
     if recolor:
-        data = read_recolor_file(ctx, path, expected, label="pixels.path")
-        return data, x, y, w, h
+        digest = pixels.get("sha256")
+        data = read_recolor_file(ctx, path, expected, label="pixels.path", digest=digest)
+        return data, (x, y, w, h), digest
     try:
         with open(path, "rb") as f:
             data = f.read(expected + 1)
@@ -137,7 +127,7 @@ def _initial_pixels(ctx, doc, pixels, convert, *, recolor=False):
                       f"pixel file has {len(data)} bytes, expected {expected} for {w}x{h} {fmt['color_depth']}")
     if convert:
         data = convert_pixels(ctx.app(), doc, data, w, h, depth, SRGB_PROFILE, target, "import")
-    return data, x, y, w, h
+    return data, (x, y, w, h), None
 
 
 def _source_mask(doc, source, bounds, *, hide=None):
@@ -159,11 +149,34 @@ def _source_mask(doc, source, bounds, *, hide=None):
     if hide is not None:
         # Selection.setPixelData returns void in Krita 5. Check the prepared mask itself.
         visible = hide.translate(bytes(range(255, -1, -1)))
-        x, y, w, _ = bounds
-        outside_x = x - 1 if x > -(2**31) else x + w
-        if bytes(mask.pixelData(*bounds)) != visible or bytes(mask.pixelData(outside_x, y, 1, 1)) != b"\xff":
+        if mask_pixels(mask, bounds) != visible:
             raise OpError(protocol.OPERATION_FAILED, "Krita could not prepare the exact source mask")
     return mask
+
+
+def _restore_recolor_layer(ctx, doc_id, doc, mask, effect):
+    """Undo Krita's automatic mask activation, leaving other user selections alone."""
+    app = ctx.app()
+    view = active_target_view(app, doc)
+    if view is None or doc.activeNode() != mask or any(node != mask for node in view_nodes(view)):
+        return
+    # A stroke on a different layer leaves both the guarded pixels and
+    # the layer tree intact, but puts a user command above our mask.
+    before = native_history(app, doc) or top_command(app)
+    doc.setActiveNode(effect.first_layer.node)
+    # Layer activation can deliver queued edits. Settle it before checking
+    # the source, selection, result pixels and mask for the last time.
+    doc.waitForDone()
+    ctx.process_events()
+    recheck_layer(ctx, doc, effect)
+    if active_target_view(app, doc) is None:
+        return
+    if (native_history(app, doc) or top_command(app)) != before:
+        raise OpError(protocol.OPERATION_FAILED,
+                      f"document {doc_id}: recolor applied but history changed during activation. Inspect the document.")
+    if doc.activeNode() == mask:
+        raise OpError(protocol.OPERATION_FAILED,
+                      f"document {doc_id}: recolor applied but the source mask is still active; select the result layer")
 
 
 def _validate_patch(params) -> dict:
@@ -173,6 +186,7 @@ def _validate_patch(params) -> dict:
             or not isinstance(guard.get("layer_uuid"), str) or not guard["layer_uuid"]
             or guard["layer_uuid"] != params.get("above")
             or params.get("type") not in ("paintlayer", "maskedcopy", "recolor_patch")
+            or not isinstance(params.get("with_export_check", False), bool)
             or any(key in params for key in ("position", "below", "convert_from_srgb"))
             or not isinstance(guard.get("projection"), str) or "selection" not in guard
             or (guard["selection"] is not None and not isinstance(guard["selection"], dict))):
@@ -197,7 +211,15 @@ def _validate_patch(params) -> dict:
 
 def ops(ctx) -> dict:
     def read_pixels(params):
-        out_path = require_cache_output_path(ctx, params.get("out_path"), "pixels")
+        sample = params.get("inline_sample", False)
+        if not isinstance(sample, bool):
+            raise OpError(protocol.INVALID_PARAMS, "inline_sample must be a boolean")
+        if sample:
+            if (any(k in params for k in ("out_path", "guard_source", "selection_path", "crop_to_selection"))
+                    or rect(params.get("region"))[2:] != (1, 1)):
+                raise OpError(protocol.INVALID_PARAMS, "An inline sample requires one unguarded pixel and no files")
+        else:
+            out_path = require_cache_output_path(ctx, params.get("out_path"), "pixels")
         merged = params.get("merged", False)
         if not isinstance(merged, bool):
             raise OpError(protocol.INVALID_PARAMS, "merged must be a boolean")
@@ -229,14 +251,18 @@ def ops(ctx) -> dict:
         crop = params.get("crop_to_selection", False)
         if not isinstance(crop, bool) or (crop and (not guarded or "selection_path" not in params)):
             raise OpError(protocol.INVALID_PARAMS, "crop_to_selection requires a guarded layer and selection_path")
-        selection = selection_data = None
+        selection = selection_data = crop_geometry = None
         if "selection_path" in params:
             path = require_cache_output_path(ctx, params["selection_path"], "pixels", label="selection_path")
             selection = doc.selection()
             if selection is None:
                 raise OpError(protocol.INVALID_PARAMS, "Select an area in Krita before using --use-selection")
             if crop:
-                x, y, w, h = _selection_region(selection, (x, y, w, h))
+                crop_geometry = selection_geometry(selection)
+                selection_bounds, outside = crop_geometry
+                if outside == 0:
+                    x, y, w, h = _intersect((x, y, w, h), selection_bounds,
+                                            "no visible pixels in the specified selection and layer")
         expected = pixel_size(w, h, fmt["bytes_per_pixel"])
         if selection is not None:
             selection_data = bytes(selection.pixelData(x, y, w, h))
@@ -245,16 +271,23 @@ def ops(ctx) -> dict:
             write_private_bytes(path, selection_data)
             if not guarded:
                 selection_data = None
-        data = bytes(node.projectionPixelData(x, y, w, h))
+        # QByteArray exposes its storage directly to both the file writer
+        # and the digest. Keep it alive instead of copying an entire layer.
+        data = memoryview(node.projectionPixelData(x, y, w, h))
         if len(data) != expected:
             raise OpError(protocol.OPERATION_FAILED,
                           f"Krita returned {len(data)} bytes for a {w}x{h} "
                           f"{fmt['color_depth']} layer")
-        write_private_bytes(out_path, data)
         meta = {"document_id": doc_id, "uuid": uuid, "name": name,
                 "x": x, "y": y, "width": w, "height": h, **fmt}
+        if sample:
+            if fmt["color_depth"] not in ("U8", "U16"):
+                raise OpError(protocol.UNSUPPORTED_OPERATION, "Color inspection requires U8 or U16 RGBA pixels")
+            return dict(meta, sample_hex=data.hex())
+        write_private_bytes(out_path, data)
         if guarded:
-            meta["source_guard"] = capture_guard(doc_id, doc, node, (x, y, w, h), data, selection_data)
+            meta["source_guard"] = capture_guard(doc_id, doc, node, (x, y, w, h), data, selection_data,
+                                                 crop_geometry=crop_geometry)
         return meta
 
     def create(params, *, deadline_mono=None, guard=None):
@@ -278,13 +311,17 @@ def ops(ctx) -> dict:
             if not isinstance(convert, bool):
                 raise OpError(protocol.INVALID_PARAMS, "convert_from_srgb must be a boolean")
             placement = resolve_placement(doc, params)
-            data, x, y, w, h = _initial_pixels(ctx, doc, params.get("pixels"), convert, recolor=local)
+            data, bounds, verified_digest = _initial_pixels(ctx, doc, params.get("pixels"), convert, recolor=local)
+            # Pin the exact digest checked against the immutable file bytes
+            # before any attachment can pump events and change request state.
+            export_digest = verified_digest if params.get("with_export_check", False) else None
             source = placement[1] if params.get("above") else None
-            bounds = (x, y, w, h)
+            x, y, w, h = bounds
             hide = None
             if "hide_mask" in params:
                 hide = read_recolor_file(ctx, params["hide_mask"].get("path"), w * h,
-                                         label="hide_mask.path", sibling=params["pixels"]["path"])
+                                         label="hide_mask.path", digest=params["hide_mask"].get("sha256"),
+                                         sibling=params["pixels"]["path"])
                 if 255 not in hide:
                     raise OpError(protocol.INVALID_PARAMS, "Expected a nonempty hide_mask")
             mask = (_source_mask(doc, source, bounds, hide=hide)
@@ -313,9 +350,12 @@ def ops(ctx) -> dict:
             result = insert_node(ctx, doc_id, doc, placement, make_node, deadline_mono=deadline_mono,
                                  after_add=after_add, effect=effect,
                                  before_add=check_source if guard is not None else None)
+            before_mask = None
             if mask is not None:
                 if guard is not None:
                     doc, source = resolve_guard(ctx, guard, result=(result["uuid"], bounds, data))
+                if local:
+                    before_mask = source_pixels_digest(source, guard["region"])
                 snapshot = attachment_before(ctx, doc, source, mask, None, "transparencymask")
                 check_deadline(deadline_mono, doc_id, effect.steps)
                 effect.begin("attach_source_mask")
@@ -326,6 +366,18 @@ def ops(ctx) -> dict:
                                     verify=lambda: verify_attachment(ctx, doc, effect, snapshot, accepted))
                 result.update(undo_steps=2, undo_command=step["undo_command"], source_mask=snapshot.node_id)
             if local:
+                effect.phase = "recheck_attachments"
+                try:
+                    if mask is not None:
+                        _restore_recolor_layer(ctx, doc_id, doc, mask, effect)
+                    check = finish_recolor(ctx, guard, result, bounds, data, hide, before_mask=before_mask,
+                                           export_digest=export_digest)
+                    if check is not None:
+                        result["export_check"] = check
+                except Exception:
+                    ctx.documents.history.for_document(doc_id).mark_unknown()
+                    effect.history_unknown = True
+                    raise
                 # Attaching a layer pumps UI events. Styles or filters may have changed.
                 risks = sorted(set(risks).union(composite_risks(doc, source, effect.first_layer.node)))
                 result.update(composite_risks=risks, composite_check_required=bool(risks))

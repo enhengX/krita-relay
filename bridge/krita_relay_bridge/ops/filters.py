@@ -1,11 +1,12 @@
 """Create a monochrome filter mask on an RGBA paint layer."""
 from __future__ import annotations
 
+from ..node_wrappers import child_nodes
 from .. import protocol
 from ..dispatch import OpError
 from .common import ancestors_unlocked, find_node, write_result
 from .outcomes import WriteEffect, attachment_before, verify_attachment
-from .undo import sync_active_view
+from .undo import check_deadline, sync_active_view
 
 
 def _configure_monochrome(flt):
@@ -35,7 +36,7 @@ def _global_selection(doc):
 
 
 def ops(ctx) -> dict:
-    def create_mask(params):
+    def create_mask(params, *, deadline_mono=None):
         with WriteEffect(None) as effect:
             if params.keys() - {"document_id", "layer", "name", "use_selection"}:
                 raise OpError(protocol.INVALID_PARAMS, "unknown monochrome mask parameter")
@@ -48,7 +49,7 @@ def ops(ctx) -> dict:
             doc_id, doc = ctx.documents.resolve(params.get("document_id"))
             effect.document_id = doc_id
             node = _paint_layer(doc, params)
-            if use_selection and any(child.type() == "selectionmask" for child in node.childNodes()):
+            if use_selection and any(child.type() == "selectionmask" for child in child_nodes(node)):
                 raise OpError(protocol.UNSUPPORTED_OPERATION,
                               "filter masks cannot copy a target-layer local selection; inspect the target")
             app = ctx.app()
@@ -69,6 +70,7 @@ def ops(ctx) -> dict:
                 raise OpError(protocol.OPERATION_FAILED, "Could not create filter mask")
             _configure_monochrome(mask.filter())
             snapshot = attachment_before(ctx, doc, node, mask, None, "filtermask")
+            check_deadline(deadline_mono, doc_id, 0)
             effect.begin("attach_filter_mask")
             accepted = node.addChildNode(mask, None)
             result = write_result(ctx, doc_id, doc, 1, layer=snapshot.parent_id, uuid=snapshot.node_id, name=name,
