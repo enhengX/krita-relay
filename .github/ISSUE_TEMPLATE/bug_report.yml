@@ -14,7 +14,7 @@ body:
     attributes:
       label: CLI / Bridge version
       description: Output of `krita-relay --version` and the installed Bridge version.
-      placeholder: "0.2.0"
+      placeholder: "0.3.0"
     validations:
       required: true
 
