@@ -71,7 +71,7 @@ class WriteEffect:
         return answer
 
 
-def _history(ctx, doc):
+def read_history(ctx, doc):
     try:
         state = undo.native_history(ctx.app(), doc)
         if state is not None and state[0] and state[1] != undo.top_command(ctx.app()):
@@ -79,6 +79,9 @@ def _history(ctx, doc):
         return state
     except Exception:
         return None
+
+
+_history = read_history
 
 
 def attachment_before(ctx, doc, parent, node, anchor, kind) -> Attachment:
@@ -120,9 +123,13 @@ def _matches(snapshot: Attachment, observed, matches):
     return parent is not None and parent == snapshot.parent and node_uuid(parent) == snapshot.parent_id
 
 
-def _expected_add_layer(ctx) -> str:
+def _expected_command(ctx, command: str) -> str:
     translate = getattr(ctx.app(), "krita_i18nc", None)
-    return translate("(qtundo-format)", "Add Layer") if translate else "Add Layer"
+    return translate("(qtundo-format)", command) if translate else command
+
+
+def _expected_add_layer(ctx) -> str:
+    return _expected_command(ctx, "Add Layer")
 
 
 def _command_probe(ctx, doc):
@@ -164,19 +171,23 @@ def _is_history_conflict(ctx, doc, before, after) -> bool:
         return False
 
 
-def _confirmed_add(ctx, doc, before, after):
+def confirmed_command(ctx, doc, before, after, command: str) -> bool:
     if before is None or after is None or after[0] != before[0] + 1 or after[2] != after[0]:
         return False
     try:
-        # At capacity a second Add Layer can evict an entry and still advance
+        # At capacity a same-named write can evict an entry and still advance
         # the cursor by just one. Redo entries also prove a capacity floor.
         capacity = ctx.undo_capacity(doc) if ctx.undo_capacity is not None else 1
         if after[0] >= max(before[2], capacity):
             return False
-        expected = _expected_add_layer(ctx)
+        expected = _expected_command(ctx, command)
         return bool(expected) and after[1] == expected
     except Exception:
         return False
+
+
+def _confirmed_add(ctx, doc, before, after):
+    return confirmed_command(ctx, doc, before, after, "Add Layer")
 
 
 def _live_document(ctx, doc, document_id):

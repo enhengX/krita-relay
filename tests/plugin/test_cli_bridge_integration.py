@@ -179,7 +179,10 @@ def test_find_then_replace_clipped_layer_region_with_same_tolerance(edit_documen
     assert result["region"] == {"x": 2, "y": 3, "width": 5, "height": 2}
     assert result["regions_found"] == 2 and result["matched_pixels"] == 4 and result["coverage"] == 0.4
     rect = {"x": 5, "y": 3, "width": 2, "height": 2}
-    assert result["matches"] == [{"rect": rect, "pixels": 3}]
+    assert result["matches"] == [{"rect": rect, "pixels": 3, "sample_point": {"x": 5, "y": 3}}]
+    sampled = run("canvas", "+sample-color", "--layer", "Photo", "--x", "5", "--y", "3")
+    rgb = bytes.fromhex(sampled["color"][1:])
+    assert all(abs(channel - target) <= 2 for channel, target in zip(rgb, (255, 0, 0)))
     assert not doc.stack.done
     edit = run("adjust", "+replace-color", "--layer", result["layer"], "--rect", json.dumps(rect),
                "--source-color", "#ff0000", "--tolerance", "2", "--target-color", "#808080")

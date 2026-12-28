@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `canvas +find-color` now returns a guaranteed-matching `sample_point` (`{x, y}` in document coordinates) for each connected region.
+- `geometry +crop` and `geometry +resize-canvas` now verify single-step native undo attribution and populate `confirmed_undo_steps` / `undo_steps_unknown` in write evidence.
+
 ## 0.3.0 - 2026-12-28
 
 ### Recolor safety, source guards & patch integrity

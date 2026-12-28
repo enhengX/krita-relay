@@ -7,6 +7,7 @@ from .. import protocol
 from ..dispatch import OpError
 from ..qt_compat import QByteArray
 from .common import edit_without_selection, write_result
+from .outcomes import WriteEffect, confirmed_command, read_history
 from .selection import selection_default_pixel
 from .source_guard import finish_geometry_checks, prepare_geometry_checks
 from .undo import active_target_view, document_in_front, native_history, sync_active_view
@@ -62,6 +63,34 @@ def _mirrored_selection(doc, axis, selection, saved, default):
     return result
 
 
+def _geometry_write(ctx, doc_id, doc, expected_cmd, expected_size, apply_edit, checks, prepared):
+    with WriteEffect(doc_id) as effect:
+        before_history = read_history(ctx, doc)
+        sync_active_view(ctx.app())
+        effect.begin("apply_geometry")
+        apply_edit()
+        if checks is not None:
+            doc.refreshProjection()
+
+        def verify():
+            after = read_history(ctx, doc)
+            if (confirmed_command(ctx, doc, before_history, after, expected_cmd)
+                    and (doc.width(), doc.height()) == expected_size):
+                effect.steps = 1
+                return after
+            effect.history_unknown = True
+            return None
+
+        res = write_result(ctx, doc_id, doc, 1, verify=verify)
+        effect.pending = False
+        effect.applied = True
+        if checks is not None:
+            updated = finish_geometry_checks(ctx, doc_id, doc, prepared, expected_size, before_history, expected_cmd)
+            if updated is not None:
+                res["export_checks"] = updated
+        return effect.success(res)
+
+
 def ops(ctx) -> dict:
     def crop(params):
         x, y, w, h = _rect(params)
@@ -71,49 +100,30 @@ def ops(ctx) -> dict:
                           f"crop rectangle {x},{y} {w}x{h} must lie inside the "
                           f"{doc.width()}x{doc.height()} canvas")
         checks = params.get("recolor_checks")
-        if checks is not None:
-            prepared = prepare_geometry_checks(doc_id, doc, checks, "crop", (x, y, w, h))
+        prepared = prepare_geometry_checks(doc_id, doc, checks, "crop", (x, y, w, h)) if checks is not None else None
         if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
             res = write_result(ctx, doc_id, doc, 0, edited=False)
             if checks is not None:
                 res["export_checks"] = checks
             return res
-        before_history = native_history(ctx.app(), doc) if checks is not None else None
-        sync_active_view(ctx.app())
-        doc.crop(x, y, w, h)
-        if checks is not None:
-            doc.refreshProjection()
-        res = write_result(ctx, doc_id, doc, 1)
-        if checks is not None:
-            updated = finish_geometry_checks(ctx, doc_id, doc, prepared, (w, h), before_history, "Crop Image")
-            if updated is not None:
-                res["export_checks"] = updated
-        return res
+        return _geometry_write(ctx, doc_id, doc, "Crop Image", (w, h),
+                               lambda: doc.crop(x, y, w, h), checks, prepared)
 
     def resize_canvas(params):
         x, y, w, h = _rect(params)
         _target_size(w, h)
         doc_id, doc = ctx.documents.resolve(params.get("document_id"))
         checks = params.get("recolor_checks")
-        if checks is not None:
-            prepared = prepare_geometry_checks(doc_id, doc, checks, "resize_canvas", (x, y, w, h))
+        prepared = (prepare_geometry_checks(doc_id, doc, checks, "resize_canvas", (x, y, w, h))
+                    if checks is not None else None)
         if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
             # KisImage::resizeImageImpl returns early without pushing undo when the rect is unchanged
             res = write_result(ctx, doc_id, doc, 0, edited=False, note=f"canvas already {w}x{h}; nothing changed")
             if checks is not None:
                 res["export_checks"] = checks
             return res
-        before_history = native_history(ctx.app(), doc) if checks is not None else None
-        sync_active_view(ctx.app())
-        doc.resizeImage(x, y, w, h)
-        if checks is not None:
-            doc.refreshProjection()
-        res = write_result(ctx, doc_id, doc, 1)
-        if checks is not None:
-            updated = finish_geometry_checks(ctx, doc_id, doc, prepared, (w, h), before_history, "Resize Image")
-            if updated is not None:
-                res["export_checks"] = updated
-        return res
+        return _geometry_write(ctx, doc_id, doc, "Resize Image", (w, h),
+                               lambda: doc.resizeImage(x, y, w, h), checks, prepared)
 
     def scale(params):
         w, h = _int(params, "width", 1), _int(params, "height", 1)

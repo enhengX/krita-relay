@@ -177,8 +177,83 @@ def test_foreign_history_during_crop_blocks_export(geom_batch):
     geom_batch.doc.crop = crop_with_stroke
     reply = geom_batch.run(_steps(geom_batch.dest, dict(domain="geometry", command="+crop", params=dict(x=0, y=0, width=3, height=3))))
     assert not reply["ok"] and not geom_batch.attempts and geom_batch.dest.read_bytes() == b"old"
-    assert reply["error"]["details"]["failed_step"] == 3
-    assert reply["error"]["details"]["failed_effect"]["phase"] == "check_composite"
+    details = reply["error"]["details"]
+    assert details["failed_step"] == 3
+    assert details["failed_effect"]["phase"] == "check_composite"
+    assert details["results"][1]["undo_command"] is None
+    assert details["confirmed_undo_steps"] == 2
+    assert details["undo_steps_unknown"] is True
+
+
+@pytest.mark.parametrize("middle", [
+    dict(domain="geometry", command="+crop", params=dict(x=0, y=0, width=3, height=3)),
+    dict(domain="geometry", command="+resize-canvas", params=dict(width=8, height=6, anchor="center")),
+])
+def test_batch_export_failure_keeps_confirmed_geometry_undo_steps(geom_batch, middle):
+    steps = _steps(geom_batch.dest, middle)
+    steps[2]["params"]["overwrite"] = False
+    reply = geom_batch.run(steps)
+    assert not reply["ok"] and not geom_batch.attempts and geom_batch.dest.read_bytes() == b"old"
+    details = reply["error"]["details"]
+    assert details["completed"] == 2
+    assert details["undo_steps"] == 3
+    assert details["confirmed_undo_steps"] == 3
+    assert details["undo_steps_unknown"] is False
+
+
+@pytest.mark.parametrize("op,params,expected_cmd,localized_cmd", [
+    ("doc.crop", dict(x=0, y=0, width=20, height=10), "Crop Image", "裁剪图像"),
+    ("doc.resize_canvas", dict(x=0, y=0, width=50, height=25), "Resize Image", "调整图像大小"),
+])
+@pytest.mark.parametrize("case", ["normal", "localized", "foreign", "limit", "no_capacity", "noop"])
+def test_geometry_undo_evidence(op, params, expected_cmd, localized_cmd, case):
+    from krita_relay_bridge.dispatch import Dispatcher
+
+    doc = FakeDocument(width=40, height=20)
+    app = single_document(doc)
+
+    def events():
+        if case == "foreign" and doc.calls:
+            doc.stack.push("User stroke")
+
+    if case == "localized":
+        app.krita_i18nc = lambda ctx, cmd: localized_cmd if cmd == expected_cmd else cmd
+        orig = doc.crop if op == "doc.crop" else doc.resizeImage
+
+        def localized_edit(*args):
+            orig(*args)
+            doc.stack.done[-1] = localized_cmd
+
+        if op == "doc.crop":
+            doc.crop = localized_edit
+        else:
+            doc.resizeImage = localized_edit
+    elif case == "limit":
+        doc.stack.limit = 1
+    elif case == "noop":
+        params = dict(x=0, y=0, width=40, height=20)
+
+    ctx = make_context(app, process_events=events)
+    if case == "no_capacity":
+        ctx.undo_capacity = None
+    doc_id = ctx.documents.id_for(doc)
+    reply = Dispatcher(build_ops(ctx)).handle({
+        "id": "g:1", "op": op, "with_write_evidence": True,
+        "params": {"document_id": doc_id, **params},
+    })
+    assert reply["ok"]
+    if case in ("normal", "localized"):
+        assert reply["confirmed_undo_steps"] == 1
+        assert reply["undo_steps_unknown"] is False
+        assert reply["result"]["undo_command"] == (localized_cmd if case == "localized" else expected_cmd)
+    elif case == "noop":
+        assert reply["confirmed_undo_steps"] == 0
+        assert reply["undo_steps_unknown"] is False
+    else:
+        assert reply["confirmed_undo_steps"] == 0
+        assert reply["undo_steps_unknown"] is True
+        assert reply["result"]["undo_command"] is None
+        assert ctx.documents.history.for_document(doc_id).unknown_undo is True
 
 
 @pytest.mark.parametrize("middle", [

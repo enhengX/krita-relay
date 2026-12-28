@@ -13,7 +13,7 @@ krita-relay canvas +analyze --doc "$doc" --region '{"x":40,"y":20,"width":200,"h
 ```
 
 - Sampling returns native `rgba` and an 8-bit `color` rounded to #RRGGBB.
-- Finding returns the largest 8-connected patches first. Each `matches` entry gives a pixel count and a bounding `rect` in document coordinates. A rectangle may also enclose unrelated patches. Check ambiguous matches before editing.
+- Finding returns the largest 8-connected patches first. Each `matches` entry gives a pixel count, a bounding `rect`, and a guaranteed-matching `sample_point` (`{x, y}` in document coordinates) inside that patch. A rectangle may also enclose unrelated patches. Check ambiguous matches before editing.
 - Analysis returns frequent colors, nontransparent coverage, and grayscale mean and standard deviation on a 0–255 scale. Finding and analysis both accept `--region` and exclude fully transparent pixels.
 
 ## Edit a paint layer
