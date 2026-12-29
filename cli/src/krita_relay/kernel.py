@@ -14,8 +14,9 @@ from .paths import PixelCleanupError, cache_dir, gc_views, prepare_paths, privat
 _DOMAIN_MODULES = frozenset({"adjust", "annotate", "canvas", "geometry", "layer", "retouch"})
 
 
-def _preflight_failure(target, phase):
-    failed = protocol.write_details(None, fallback="not_applied", phase=phase,
+def _preflight_failure(target, phase, *, reason=None):
+    raw = {"reason": reason} if reason is not None else None
+    failed = protocol.write_details(raw, fallback="not_applied", phase=phase,
                                     document_id=target.get("document_id"))
     return dict(failed, op_id=None, business_sent=False)
 
@@ -81,7 +82,8 @@ def execute(domain, command, params, *, request_id, deadline_mono, config, optio
                 try:
                     _require_fast_png(bridge)
                 except protocol.OpError as exc:
-                    exc.details = _preflight_failure(target, "prepare_export")
+                    reason = exc.details.get("reason") if isinstance(exc.details, dict) else None
+                    exc.details = _preflight_failure(target, "prepare_export", reason=reason)
                     raise
             result = bridge.call("doc." + command[1:], params if command == "+open" else {**target, **params})
             if command == "+open":
@@ -138,7 +140,8 @@ def _batch(steps, bridge, target, request_id, deadline_mono, config):
                         f"place {step['command']} before recoloring or export separately after inspecting the composite.",
                     )
         except protocol.OpError as exc:
-            failed = _preflight_failure(target, phase)
+            reason = exc.details.get("reason") if isinstance(exc.details, dict) else None
+            failed = _preflight_failure(target, phase, reason=reason)
             details = dict(document_id=failed["document_id"], failed_step=index, completed=0,
                            results=[], undo_steps=0, confirmed_undo_steps=0, undo_steps_unknown=False,
                            failed_effect=failed)
@@ -196,8 +199,9 @@ def _batch(steps, bridge, target, request_id, deadline_mono, config):
             failed = getattr(exc, "details", None) or getattr(bridge, "last_write", None)
             if doc_id is None and not opening:
                 # Initial document resolution cannot have sent a batch edit.
-                failed = protocol.write_details(None, fallback="not_applied", phase="prepare",
-                                                document_id=target.get("document_id"))
+                reason = failed.get("reason") if isinstance(failed, dict) else None
+                failed = protocol.write_details({"reason": reason} if reason else None, fallback="not_applied",
+                                                phase="prepare", document_id=target.get("document_id"))
             elif not failed or "outcome" not in failed:
                 failed = protocol.write_details(None, fallback="not_applied", phase="prepare", document_id=doc_id)
             failed = {"op_id": None, "business_sent": False, **failed}

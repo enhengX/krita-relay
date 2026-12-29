@@ -40,7 +40,10 @@ def _canvas_size_for(bridge, meta, *, full_composite_read: bool) -> dict:
     if type(cw) is int and type(ch) is int and cw > 0 and ch > 0:
         return {"width": cw, "height": ch}
     if full_composite_read:
-        return {"width": meta["width"], "height": meta["height"]}
+        mw, mh = meta.get("width"), meta.get("height")
+        if type(mw) is int and type(mh) is int and mw > 0 and mh > 0:
+            return {"width": mw, "height": mh}
+        raise protocol.OpError(protocol.PROTOCOL_MISMATCH, "Bridge returned invalid canvas dimensions")
     info = document_summary(bridge, {"document_id": meta["document_id"]})
     return {"width": info["width"], "height": info["height"]}
 
@@ -95,7 +98,7 @@ def _diff(params, *, bridge, target, layer, deadline_mono, config=None):
             raise protocol.OpError(protocol.INVALID_PARAMS, str(exc)) from None
         resolved_allow_rect = {"x": ax, "y": ay, "width": aw, "height": ah}
 
-    source = {"merged": True} if scope == "composite" else {"layer": layer}
+    source = {"merged": True} if scope == "composite" else {"layer": layer, "exact_region": True}
     with pixel_exchange() as (after_path, _):
         protocol.remaining(deadline_mono)
         meta = bridge.call("node.read_pixels", {
@@ -127,13 +130,16 @@ def _diff(params, *, bridge, target, layer, deadline_mono, config=None):
 
         view_config = config if config is not None else {"canvas": {"view_max_size": 1024, "view_ttl_seconds": 3600, "view_max_files": 100}}
         preview_max = view_config["canvas"]["view_max_size"] if params["diff_preview"] else None
-        metrics, preview_bgr = diff.diff_files(
-            snap_bin, after_path, snap_meta,
-            allow_rect=resolved_allow_rect,
-            preserve_alpha=params["preserve_alpha"],
-            threshold=params["threshold"],
-            preview_max_size=preview_max,
-        )
+        try:
+            metrics, preview_bgr = diff.diff_files(
+                snap_bin, after_path, snap_meta,
+                allow_rect=resolved_allow_rect,
+                preserve_alpha=params["preserve_alpha"],
+                threshold=params["threshold"],
+                preview_max_size=preview_max,
+            )
+        except MemoryError:
+            raise protocol.OpError(protocol.OPERATION_FAILED, "Out of memory while comparing pixels") from None
 
     result = {
         "document_id": snap_meta["document_id"],
@@ -167,6 +173,8 @@ def _diff(params, *, bridge, target, layer, deadline_mono, config=None):
             pending.write_bytes(encoded.tobytes())
             private_file(pending)
             pending.replace(complete)
+        except (MemoryError, cv2.error):
+            raise protocol.OpError(protocol.OPERATION_FAILED, "Could not encode diff preview PNG") from None
         finally:
             pending.unlink(missing_ok=True)
         result["diff_image_path"] = str(complete)

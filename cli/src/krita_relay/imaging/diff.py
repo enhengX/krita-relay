@@ -1,6 +1,7 @@
 """Bounded private canvas snapshots and striped native-pixel diffing."""
 from __future__ import annotations
 
+from contextlib import suppress
 import errno
 import hashlib
 import json
@@ -22,6 +23,7 @@ from . import pixels
 SNAPSHOT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _STRIP_PIXELS = 256 * 1024
 _HASH_CHUNK = 1024 * 1024
+_MAX_SNAPSHOT_JSON_BYTES = 65536
 _REQUIRED_KEYS = (
     "snapshot_id", "created_at", "expires_at", "document_id", "scope",
     "layer_uuid", "layer_name", "region", "canvas_size", "full_canvas",
@@ -30,16 +32,55 @@ _REQUIRED_KEYS = (
 )
 
 
+def _open_regular_readonly(path: Path, *, expected_size: int | None = None):
+    expected_stat = None
+    if sys.platform == "win32":
+        from krita_relay.windows import check_private_path
+
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("not a regular file")
+        check_private_path(path)
+        expected_stat = info
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError("not a regular file")
+        if expected_stat is not None and not os.path.samestat(expected_stat, opened):
+            raise ValueError("file changed")
+        if expected_size is not None and opened.st_size != expected_size:
+            raise ValueError("size mismatch")
+        if sys.platform != "win32":
+            if opened.st_uid != os.getuid() or (stat.S_IMODE(opened.st_mode) & 0o077) != 0:
+                raise ValueError("snapshot file permissions are not private")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _open_private_exclusive(path: Path):
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
+             | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(path, flags, 0o600)
+    try:
+        if sys.platform != "win32":
+            os.fchmod(fd, 0o600)
+        return os.fdopen(fd, "wb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _hash_file(path: Path, expected_size: int) -> str:
     try:
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
-            raise ValueError("snapshot source size mismatch or not a regular file")
-        hasher = hashlib.sha256()
-        total = 0
-        with path.open("rb") as stream:
-            while True:
-                chunk = stream.read(_HASH_CHUNK)
+        with _open_regular_readonly(path, expected_size=expected_size) as stream:
+            hasher = hashlib.sha256()
+            total = 0
+            while total <= expected_size:
+                chunk = stream.read(min(_HASH_CHUNK, expected_size + 1 - total))
                 if not chunk:
                     break
                 total += len(chunk)
@@ -47,8 +88,8 @@ def _hash_file(path: Path, expected_size: int) -> str:
         if total != expected_size:
             raise ValueError("snapshot source size changed while hashing")
         return hasher.hexdigest()
-    except (OSError, ValueError) as exc:
-        raise protocol.OpError(protocol.OPERATION_FAILED, f"Could not read snapshot pixels: {exc}") from None
+    except (OSError, ValueError):
+        raise protocol.OpError(protocol.OPERATION_FAILED, "Could not read snapshot pixels") from None
 
 
 def _check_private_regular(path: Path) -> os.stat_result:
@@ -76,30 +117,40 @@ def _valid_size(value) -> bool:
             and all(type(value.get(k)) is int and value[k] > 0 for k in ("width", "height")))
 
 
-def _move_binary(src_path: Path, pending_bin: Path, dst_bin: Path) -> None:
+def _stage_binary(src_path: Path, pending_bin: Path, expected_size: int) -> None:
     try:
-        os.replace(src_path, dst_bin)
+        os.replace(src_path, pending_bin)
         return
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
-    try:
-        with src_path.open("rb") as src, pending_bin.open("wb") as dst:
-            while True:
-                chunk = src.read(_HASH_CHUNK)
-                if not chunk:
-                    break
-                dst.write(chunk)
-        paths.private_file(pending_bin)
-        os.replace(pending_bin, dst_bin)
-    finally:
-        pending_bin.unlink(missing_ok=True)
+    with (_open_regular_readonly(src_path, expected_size=expected_size) as src,
+          _open_private_exclusive(pending_bin) as dst):
+        while True:
+            chunk = src.read(_HASH_CHUNK)
+            if not chunk:
+                break
+            dst.write(chunk)
     src_path.unlink(missing_ok=True)
 
 
 def save_snapshot(src_path: Path, meta: dict, *, scope: str, canvas_size: dict, now: float | None = None) -> dict:
     if scope not in ("composite", "layer"):
         raise protocol.OpError(protocol.INVALID_PARAMS, f"Unsupported snapshot scope: {scope}")
+    if not isinstance(meta, dict):
+        raise protocol.OpError(protocol.PROTOCOL_MISMATCH, "Bridge returned invalid pixel metadata")
+    doc_id = meta.get("document_id")
+    if not isinstance(doc_id, str) or protocol.DOCUMENT_ID.fullmatch(doc_id) is None:
+        raise protocol.OpError(protocol.PROTOCOL_MISMATCH, "Bridge returned an invalid document ID")
+    x, y = meta.get("x"), meta.get("y")
+    if type(x) is not int or type(y) is not int:
+        raise protocol.OpError(protocol.PROTOCOL_MISMATCH, "Bridge returned invalid region coordinates")
+    layer_name, color_profile = meta.get("name"), meta.get("color_profile")
+    if not isinstance(layer_name, str) or not isinstance(color_profile, str):
+        raise protocol.OpError(protocol.PROTOCOL_MISMATCH, "Bridge returned invalid layer or profile metadata")
+    layer_uuid = meta.get("uuid")
+    if scope == "layer" and (not isinstance(layer_uuid, str) or not layer_uuid):
+        raise protocol.OpError(protocol.PROTOCOL_MISMATCH, "Bridge returned an invalid layer UUID")
     if (meta.get("color_model") != "RGBA" or meta.get("color_depth") not in ("U8", "U16")
             or meta.get("channel_order") != "BGRA"):
         raise protocol.OpError(protocol.UNSUPPORTED_OPERATION, "Snapshots require U8 or U16 RGBA BGRA pixels")
@@ -132,7 +183,7 @@ def save_snapshot(src_path: Path, meta: dict, *, scope: str, canvas_size: dict, 
     pending_json = snap_dir / f".pending-snap-{snapshot_id}.json"
     dst_json = snap_dir / f"snap-{snapshot_id}.json"
 
-    region = {"x": meta["x"], "y": meta["y"], "width": width, "height": height}
+    region = {"x": x, "y": y, "width": width, "height": height}
     full_canvas = (scope == "composite" and region == {
         "x": 0, "y": 0, "width": canvas_size["width"], "height": canvas_size["height"],
     })
@@ -140,16 +191,16 @@ def save_snapshot(src_path: Path, meta: dict, *, scope: str, canvas_size: dict, 
         "snapshot_id": snapshot_id,
         "created_at": ts,
         "expires_at": ts + paths.SNAPSHOT_TTL_SECONDS,
-        "document_id": meta["document_id"],
+        "document_id": doc_id,
         "scope": scope,
-        "layer_uuid": None if scope == "composite" else meta["uuid"],
-        "layer_name": meta["name"],
+        "layer_uuid": None if scope == "composite" else layer_uuid,
+        "layer_name": layer_name,
         "region": region,
         "canvas_size": {"width": canvas_size["width"], "height": canvas_size["height"]},
         "full_canvas": full_canvas,
         "color_model": meta["color_model"],
         "color_depth": depth,
-        "color_profile": meta["color_profile"],
+        "color_profile": color_profile,
         "channel_order": meta["channel_order"],
         "bytes_per_pixel": bpp,
         "byte_size": expected,
@@ -157,15 +208,20 @@ def save_snapshot(src_path: Path, meta: dict, *, scope: str, canvas_size: dict, 
         "frame": frame,
     }
     try:
-        _move_binary(src_path, pending_bin, dst_bin)
-        paths.private_file(dst_bin)
-        pending_json.write_text(json.dumps(record, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+        _stage_binary(src_path, pending_bin, expected)
+        paths.private_file(pending_bin)
+        with _open_private_exclusive(pending_json) as dst:
+            dst.write(json.dumps(record, separators=(",", ":"), allow_nan=False).encode("utf-8"))
         paths.private_file(pending_json)
+        os.replace(pending_bin, dst_bin)
         os.replace(pending_json, dst_json)
-    except OSError as exc:
+    except BaseException as exc:
         for path in (pending_bin, pending_json, dst_json, dst_bin):
-            path.unlink(missing_ok=True)
-        raise protocol.OpError(protocol.OPERATION_FAILED, f"Could not store snapshot: {exc}") from None
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+        if isinstance(exc, (OSError, ValueError)):
+            raise protocol.OpError(protocol.OPERATION_FAILED, "Could not store snapshot") from None
+        raise
 
     return {
         "snapshot_id": snapshot_id,
@@ -192,30 +248,50 @@ def load_snapshot(snapshot_id: str, *, now: float | None = None) -> tuple[dict, 
     json_path = snap_dir / f"snap-{snapshot_id}.json"
     bin_path = snap_dir / f"snap-{snapshot_id}.bin"
     try:
-        _check_private_regular(json_path)
+        with _open_regular_readonly(json_path) as stream:
+            raw_json = stream.read(_MAX_SNAPSHOT_JSON_BYTES + 1)
+        if len(raw_json) > _MAX_SNAPSHOT_JSON_BYTES:
+            raise ValueError("snapshot metadata too large")
         bin_info = _check_private_regular(bin_path)
-        record = json.loads(json_path.read_text("utf-8"))
+        record = json.loads(raw_json.decode("utf-8"))
         if not isinstance(record, dict) or any(k not in record for k in _REQUIRED_KEYS):
             raise ValueError("missing metadata keys")
         if record["snapshot_id"] != snapshot_id:
             raise ValueError("mismatched snapshot_id")
+        doc_id = record["document_id"]
+        if not isinstance(doc_id, str) or protocol.DOCUMENT_ID.fullmatch(doc_id) is None:
+            raise ValueError("invalid document_id")
+        if not isinstance(record["color_profile"], str) or not isinstance(record["layer_name"], str):
+            raise ValueError("invalid profile or layer name")
         created_at, expires_at = record["created_at"], record["expires_at"]
         if (isinstance(created_at, bool) or not isinstance(created_at, (int, float)) or not math.isfinite(created_at)
                 or isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)) or not math.isfinite(expires_at)
                 or ts >= expires_at or ts - created_at > paths.SNAPSHOT_TTL_SECONDS):
             raise ValueError("expired")
-        if record["scope"] not in ("composite", "layer"):
+        scope = record["scope"]
+        if scope not in ("composite", "layer"):
             raise ValueError("invalid scope")
-        if not _valid_rect(record["region"]) or not _valid_size(record["canvas_size"]):
+        if scope == "composite" and record["layer_uuid"] is not None:
+            raise ValueError("invalid composite layer_uuid")
+        if scope == "layer" and (not isinstance(record["layer_uuid"], str) or not record["layer_uuid"]):
+            raise ValueError("invalid layer_uuid")
+        region, canvas_size = record["region"], record["canvas_size"]
+        if not _valid_rect(region) or not _valid_size(canvas_size):
             raise ValueError("invalid geometry")
+        expected_full = (scope == "composite" and region == {
+            "x": 0, "y": 0, "width": canvas_size["width"], "height": canvas_size["height"],
+        })
+        if type(record["full_canvas"]) is not bool or record["full_canvas"] != expected_full:
+            raise ValueError("invalid full_canvas")
         depth = record["color_depth"]
         bpp = 4 if depth == "U8" else 8
         if (record["color_model"] != "RGBA" or depth not in ("U8", "U16")
                 or record["channel_order"] != "BGRA"
                 or type(record["bytes_per_pixel"]) is not int or record["bytes_per_pixel"] != bpp):
             raise ValueError("invalid format")
-        expected = record["region"]["width"] * record["region"]["height"] * bpp
-        if type(record["byte_size"]) is not int or record["byte_size"] != expected or bin_info.st_size != expected:
+        expected = pixels.pixel_size(region["width"], region["height"], bpp)
+        if (expected > paths.SNAPSHOT_MAX_BYTES or type(record["byte_size"]) is not int
+                or record["byte_size"] != expected or bin_info.st_size != expected):
             raise ValueError("size mismatch")
         if not isinstance(record["sha256"], str) or len(record["sha256"]) != 64:
             raise ValueError("invalid sha256")
@@ -278,7 +354,9 @@ def diff_files(
     hasher = hashlib.sha256()
 
     try:
-        with before_path.open("rb") as fb, after_path.open("rb") as fa:
+        expected_bytes = snap_meta["byte_size"]
+        with (_open_regular_readonly(before_path, expected_size=expected_bytes) as fb,
+              _open_regular_readonly(after_path, expected_size=expected_bytes) as fa):
             for row_start in range(0, height, strip_rows):
                 rows = min(strip_rows, height - row_start)
                 chunk_bytes = rows * row_bytes

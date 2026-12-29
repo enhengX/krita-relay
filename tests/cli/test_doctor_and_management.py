@@ -719,3 +719,97 @@ def test_skill_install_help_omits_default_none(capsys):
     assert main(["skill", "install", "--help"]) == 0
     help_text = capsys.readouterr().out
     assert "(default: None)" not in help_text
+
+
+def test_doctor_surfaces_modal_open_and_host_capabilities(runtime_env, capsys):
+    caps = {
+        "available": ["undo_actions", "document_export"],
+        "missing": ["mirror_actions"],
+        "unchecked": [{"name": "history_dock", "reason": "no_open_document"}],
+        "note": "Method presence does not guarantee every runtime overload works.",
+    }
+    status_calls = []
+
+    def handler(request, _):
+        if request["op"] == "hello":
+            return {"protocol_version": 1, "plugin_version": __version__}
+        status_calls.append(request["params"])
+        return {"protocol_version": 1, "plugin_version": __version__, "modal_open": True, "host_capabilities": caps}
+
+    with socket_bridge(protocol.config_dir(), handler):
+        code, envelope = invoke(capsys, ["doctor"])
+    assert status_calls == [{"include_capabilities": True}]
+    assert code == 0 and envelope["ok"] is True
+    res = envelope["result"]
+    assert res["modal_open"] is True
+    assert res["host_capabilities"] == caps
+    assert any("modal dialog" in w.lower() for w in res["warnings"])
+    assert any("mirror_actions" in w for w in res["warnings"])
+
+
+def test_doctor_reports_busy_modal_without_misclassifying_as_disconnected(runtime_env, capsys):
+    def handler(request, conn):
+        if request["op"] == "hello":
+            return {"protocol_version": 1, "plugin_version": __version__}
+        conn.sendall(protocol.encode(protocol.failure(
+            request["id"], protocol.BUSY, "modal open",
+            details={"outcome": "not_applied", "phase": "modal_guard", "reason": "modal_open"},
+        )))
+        return None
+
+    with socket_bridge(protocol.config_dir(), handler):
+        code, envelope = invoke(capsys, ["doctor"])
+    assert code == 1 and envelope["ok"] is False
+    error = envelope["error"]
+    assert error["code"] == protocol.BUSY
+    assert error["details"]["bridge_connected"] is True
+    assert error["details"]["modal_open"] is True
+    assert error["details"]["reason"] == "modal_open"
+    assert "modal dialog" in error["message"].lower()
+
+
+def test_doctor_handles_malformed_missing_capabilities_and_cli_preserves_busy_reason(runtime_env, capsys):
+    from krita_relay import kernel, ops_client
+
+    def bad_caps_handler(request, _):
+        if request["op"] == "hello":
+            return {"protocol_version": 1, "plugin_version": __version__}
+        return {"protocol_version": 1, "plugin_version": __version__,
+                "host_capabilities": {"available": [], "missing": [123], "unchecked": []}}
+
+    with socket_bridge(protocol.config_dir(), bad_caps_handler):
+        code, envelope = invoke(capsys, ["doctor"])
+    assert code == 0 and envelope["ok"] is True
+
+    # OpsClient.call preserves reason="queue_full" when hello fails before business send.
+    class _FakeConnectClient(ops_client.OpsClient):
+        def _connect(self):
+            raise protocol.OpError(
+                protocol.BUSY, "queue_full",
+                details=protocol.write_details({"outcome": "not_applied", "phase": "queue", "reason": "queue_full"}),
+            )
+
+    with pytest.raises(protocol.OpError) as err:
+        _FakeConnectClient("req", protocol.monotonic() + 5).call("doc.crop", {"document_id": None})
+    assert err.value.details["outcome"] == "not_applied"
+    assert err.value.details["reason"] == "queue_full"
+
+    # kernel._batch preserves reason="modal_open" when step-1 doc.info fails.
+    class _ModalBridge:
+        last_write = None
+
+        def handshake(self):
+            return {"features": ["source_guard_v1", "local_recolor_v2", "recolor_export_v1"]}
+
+        def call(self, op, params=None):
+            raise protocol.OpError(
+                protocol.BUSY, "modal open",
+                details=protocol.write_details({"outcome": "not_applied", "phase": "modal_guard", "reason": "modal_open"}),
+            )
+
+    steps = [{"domain": "file", "command": "+export", "layer": None, "params": {"path": "/abs/out.png"}}]
+    with pytest.raises(protocol.OpError) as batch_err:
+        kernel.execute("cli", "batch", {"steps": steps}, request_id="r", deadline_mono=protocol.monotonic() + 5,
+                       config=runtime_env, options={}, client=_ModalBridge())
+    assert batch_err.value.details["failed_effect"]["outcome"] == "not_applied"
+    assert batch_err.value.details["failed_effect"]["reason"] == "modal_open"

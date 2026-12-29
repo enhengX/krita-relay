@@ -154,13 +154,19 @@ class FakeNode:
     def _read_pixels(self, x, y, w, h):
         bx, by, bw, bh = self._bounds
         bpp = 4 * {"U8": 1, "U16": 2, "F16": 2, "F32": 4}.get(self._color[1], 1)
+        if (bw <= 0 or bh <= 0) and self.pixels == b"":
+            return QByteArray(bytes(w * h * bpp))
         if len(self.pixels) == bw * bh * bpp and (x, y, w, h) != self._bounds and bw > 0 and bh > 0:
-            if bx <= x and by <= y and x + w <= bx + bw and y + h <= by + bh:
-                out = bytearray()
-                for row in range(y - by, y - by + h):
-                    start = (row * bw + (x - bx)) * bpp
-                    out.extend(self.pixels[start:start + w * bpp])
-                return QByteArray(bytes(out))
+            left, top = max(bx, x), max(by, y)
+            right, bottom = min(bx + bw, x + w), min(by + bh, y + h)
+            out = bytearray(w * h * bpp)
+            if left < right and top < bottom:
+                span = (right - left) * bpp
+                for row in range(top, bottom):
+                    src = ((row - by) * bw + (left - bx)) * bpp
+                    dst = ((row - y) * w + (left - x)) * bpp
+                    out[dst:dst + span] = self.pixels[src:src + span]
+            return QByteArray(bytes(out))
         return self.pixels
 
     def setPixelData(self, data, x, y, w, h):

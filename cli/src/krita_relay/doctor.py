@@ -63,9 +63,27 @@ def doctor(*, request_id: str, deadline_mono: float, config: dict):
     warnings = []
     try:
         with OpsClient(request_id, deadline_mono) as client:
-            status = client.call("status")
+            status = client.call("status", {"include_capabilities": True})
             hello = client.plugin_info or {}
     except protocol.OpError as exc:
+        if exc.code == protocol.BUSY and (exc.details or {}).get("reason") == "modal_open":
+            from . import envelope
+
+            raise envelope.DetailedOpError(
+                protocol.BUSY,
+                "Krita is blocked by an open modal dialog. Close the dialog in Krita and rerun 'krita-relay doctor'.",
+                details={
+                    "cli_release": __version__,
+                    "protocol_version": protocol.PROTOCOL_VERSION,
+                    "permissions": "ok",
+                    "config_dir": str(protocol.config_dir()),
+                    "cache_dir": str(protocol.cache_dir()),
+                    "bridge_connected": True,
+                    "modal_open": True,
+                    "reason": "modal_open",
+                    "next_step": "Close the open modal dialog in Krita, then rerun 'krita-relay doctor'",
+                },
+            ) from None
         if exc.code not in (protocol.KRITA_NOT_CONNECTED, protocol.PROTOCOL_MISMATCH):
             raise
         from . import envelope, installer
@@ -102,10 +120,21 @@ def doctor(*, request_id: str, deadline_mono: float, config: dict):
     if plugin_version != __version__:
         warnings.append(f"Plugin release {plugin_version} differs from CLI release {__version__}; protocol remains compatible")
     protocol.remaining(deadline_mono)
-    return {"cli_release": __version__, "plugin_version": plugin_version,
-            "protocol_version": protocol.PROTOCOL_VERSION, "bridge_connected": True,
-            "config_dir": str(protocol.config_dir()), "cache_dir": str(protocol.cache_dir()),
-            "permissions": "ok", "bridge": status, "warnings": warnings}
+    result = {"cli_release": __version__, "plugin_version": plugin_version,
+              "protocol_version": protocol.PROTOCOL_VERSION, "bridge_connected": True,
+              "config_dir": str(protocol.config_dir()), "cache_dir": str(protocol.cache_dir()),
+              "permissions": "ok", "bridge": status, "warnings": warnings}
+    if "modal_open" in status:
+        result["modal_open"] = bool(status["modal_open"])
+        if result["modal_open"]:
+            warnings.append("A modal dialog is open in Krita; close it before running write commands")
+    if "host_capabilities" in status:
+        caps = status["host_capabilities"]
+        result["host_capabilities"] = caps
+        missing = caps.get("missing") if isinstance(caps, dict) else None
+        if isinstance(missing, list) and missing and all(isinstance(item, str) for item in missing):
+            warnings.append(f"Missing Krita host capabilities: {', '.join(missing)}")
+    return result
 
 
 def _connection_guidance(code: str, bridge_install: dict, original_message: str) -> tuple[str, str]:

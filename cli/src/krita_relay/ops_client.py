@@ -86,8 +86,12 @@ class OpsClient:
                 exc.business_sent = sent
                 exc.unknown_result = sent and exc.unknown_result
             phase = "connect" if op_id is None else ("response" if sent else "send")
+            raw_details = (
+                exc.details if sent
+                else ({"reason": exc.details.get("reason")} if isinstance(exc.details, dict) else None)
+            )
             exc.details = protocol.write_details(
-                exc.details if sent else None, fallback="unknown" if sent else "not_applied",
+                raw_details, fallback="unknown" if sent else "not_applied",
                 phase=phase, document_id=params.get("document_id"))
             exc.details.update(op_id=op_id, business_sent=sent)
             raise

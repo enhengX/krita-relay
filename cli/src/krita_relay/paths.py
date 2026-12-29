@@ -20,6 +20,7 @@ SNAPSHOT_MAX_COUNT = 4
 SNAPSHOT_MAX_BYTES = 256 * 1024 * 1024
 PENDING_SNAPSHOT_TTL_SECONDS = 24 * 60 * 60
 _SNAPSHOT_FILE_RE = re.compile(r"^snap-([0-9a-f]{32})\.(json|bin)$")
+_PENDING_SNAPSHOT_RE = re.compile(r"^\.pending-snap-([0-9a-f]{32})\.(json|bin)$")
 
 
 def ensure_private_dir(path: Path) -> Path:
@@ -97,14 +98,28 @@ def _unlink_pair(directory: Path, snapshot_id: str) -> None:
 
 def gc_snapshots(*, now: float | None = None, reserve_count: int = 0, reserve_bytes: int = 0):
     directory = cache_dir() / "snapshots"
-    if not directory.is_dir():
+    try:
+        dir_info = directory.lstat()
+    except OSError:
+        return
+    if not stat.S_ISDIR(dir_info.st_mode):
+        return
+    if sys.platform == "win32" and (
+        getattr(dir_info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    ):
         return
     timestamp = time.time() if now is None else now
     groups: dict[str, dict[str, tuple[Path, os.stat_result]]] = {}
+    pending_ids: set[str] = set()
     for path in list(directory.iterdir()):
         name = path.name
         try:
             info = path.lstat()
+        except FileNotFoundError:
+            pmatch = _PENDING_SNAPSHOT_RE.fullmatch(name)
+            if pmatch is not None:
+                pending_ids.add(pmatch.group(1))
+            continue
         except OSError:
             continue
         if stat.S_ISLNK(info.st_mode):
@@ -112,9 +127,14 @@ def gc_snapshots(*, now: float | None = None, reserve_count: int = 0, reserve_by
                 path.unlink(missing_ok=True)
             continue
         if name.startswith(".pending-snap-"):
-            if stat.S_ISREG(info.st_mode) and timestamp - info.st_mtime > PENDING_SNAPSHOT_TTL_SECONDS:
-                with suppress(OSError):
-                    path.unlink(missing_ok=True)
+            if stat.S_ISREG(info.st_mode):
+                if timestamp - info.st_mtime > PENDING_SNAPSHOT_TTL_SECONDS:
+                    with suppress(OSError):
+                        path.unlink(missing_ok=True)
+                else:
+                    pmatch = _PENDING_SNAPSHOT_RE.fullmatch(name)
+                    if pmatch is not None:
+                        pending_ids.add(pmatch.group(1))
             continue
         if not name.startswith("snap-"):
             continue
@@ -128,17 +148,25 @@ def gc_snapshots(*, now: float | None = None, reserve_count: int = 0, reserve_by
     valid = []
     for snapshot_id, files in groups.items():
         if set(files) != {"json", "bin"}:
-            _unlink_pair(directory, snapshot_id)
+            if snapshot_id not in pending_ids:
+                missing_ext = "bin" if "json" in files else "json"
+                if not (directory / f"snap-{snapshot_id}.{missing_ext}").exists():
+                    for orphan_path, _ in files.values():
+                        with suppress(OSError):
+                            orphan_path.unlink(missing_ok=True)
             continue
         json_path, json_info = files["json"]
         _, bin_info = files["bin"]
         try:
+            if json_info.st_size > 65536:
+                raise ValueError("snapshot metadata too large")
             record = json.loads(json_path.read_text("utf-8"))
+            if not isinstance(record, dict):
+                raise ValueError("invalid snapshot metadata")
             created_at = record["created_at"]
             expires_at = record["expires_at"]
             byte_size = record["byte_size"]
-            if (not isinstance(record, dict)
-                    or record.get("snapshot_id") != snapshot_id
+            if (record.get("snapshot_id") != snapshot_id
                     or isinstance(created_at, bool) or not isinstance(created_at, (int, float))
                     or not math.isfinite(created_at)
                     or isinstance(expires_at, bool) or not isinstance(expires_at, (int, float))

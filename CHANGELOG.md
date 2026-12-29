@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added Bridge modal dialog guard (`modal_guard_v1`) and three-state read-only host capability diagnostics (`host_capabilities_v1`). Pre-existing or in-flight modal dialogs now report `BUSY` with `details.reason="modal_open"` (`not_applied` before execution, `unknown` when a dialog opens mid-write) without leaking dialog text or auto-dismissing, and `krita-relay doctor` surfaces `modal_open` and `available`/`missing`/`unchecked` host capabilities.
 - Added `canvas +snapshot` and `canvas +diff` to compare native U8/U16 composite or layer pixels against bounded private snapshots (10-minute TTL, max 4 snapshots, 256 MiB total), reporting `changed_pixels`, `changed_bbox`, `outside_pixels`, `alpha_changed_pixels`, `verdict`, optional `--diff-preview` PNGs, and blocking later batch exports on `fail`/`partial` (`phase="check_diff"`).
 - `canvas +find-color` now returns a guaranteed-matching `sample_point` (`{x, y}` in document coordinates) for each connected region.
 - `geometry +crop` and `geometry +resize-canvas` now verify single-step native undo attribution and populate `confirmed_undo_steps` / `undo_steps_unknown` in write evidence.

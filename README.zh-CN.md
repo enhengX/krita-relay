@@ -47,7 +47,7 @@ Windows 默认插件目录为 `%APPDATA%\krita\pykrita`。若更改过资源目�
 
 - 缺少 uv 时，请按[官方指南](https://docs.astral.sh/uv/getting-started/installation/)安装。找不到 `krita-relay` 时，运行 `uv tool update-shell` 后重开终端和 Agent。
 - 若 PyPI 暂无所需版本，可在本仓库根目录运行 `uv tool install .`，再切回修图项目文件夹运行 `setup`。Windows 开发和测试步骤见[贡献指南](CONTRIBUTING.md#windows-with-conda)。
-- 连接失败时，查看 `krita-relay doctor` 返回的 `error.details.next_step`。已装 CLI、只缺插件时运行 `krita-relay bridge install`。
+- 连接失败时，查看 `krita-relay doctor` 返回的 `error.details.next_step`。连接成功后，`doctor` 也会报告 Krita 弹窗阻塞（`modal_open`）与三态宿主能力诊断（`host_capabilities`）。已装 CLI、只缺插件时运行 `krita-relay bridge install`。
 - 如果之前从 GitHub 安装，运行 `uv tool install --reinstall krita-relay` 切换到 PyPI。以后升级时运行 `uv tool upgrade krita-relay`。
 - 切换或升级后，用原来的选项重跑 `setup` 并重启 Krita。其他项目用 `skill install` 更新。已有 Skill 内容不同时，默认备份路径见 `result.skill.warnings` 或单独安装时的 `result.warnings`。
 - 卸载时先停用插件、退出 Krita。使用 uv 安装的版本运行 `uv tool uninstall krita-relay`，使用 Conda 的版本在对应环境运行 `python -m pip uninstall krita-relay`。在 macOS 的 `~/Library/Application Support/krita/pykrita/` 或 Windows 的 `%APPDATA%\krita\pykrita` 中只移除 `krita_relay_bridge/` 和 `krita_relay_bridge.desktop`。保留自己的修改后，再移除对应的 Skill 目录。

@@ -181,7 +181,7 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
     assert run([executable, "--version"], cwd=tmp_path, env=env).strip() == PLUGIN_VERSION
     assert "Control Krita" in run([executable, "--help"], cwd=tmp_path, env=env)
     schema = json.loads(run([executable, "schema"], cwd=tmp_path, env=env))
-    assert len(schema["result"]["commands"]) == 34
+    assert len(schema["result"]["commands"]) == 36
     batch = json.loads(run([executable, "batch", "--steps", '[{"domain":"canvas","command":"+analyze"}]',
                             "--dry-run"], cwd=tmp_path, env=env))
     assert batch["result"]["request"]["params"]["steps"][0]["params"]["limit"] == 5

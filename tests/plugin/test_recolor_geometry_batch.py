@@ -256,6 +256,72 @@ def test_geometry_undo_evidence(op, params, expected_cmd, localized_cmd, case):
         assert ctx.documents.history.for_document(doc_id).unknown_undo is True
 
 
+@pytest.mark.parametrize("mode", ["limit", "no_capacity", "desync"])
+def test_recolor_crop_export_blocks_when_geometry_undo_unverified(geom_batch, mode):
+    if mode == "limit":
+        geom_batch.doc.stack.limit = 3
+        orig_crop = geom_batch.doc.crop
+
+        def crop_evicting(x, y, w, h):
+            geom_batch.doc.stack.push("User stroke")
+            orig_crop(x, y, w, h)
+
+        geom_batch.doc.crop = crop_evicting
+    elif mode == "no_capacity":
+        geom_batch.ctx.undo_capacity = None
+    elif mode == "desync":
+        orig_call = geom_batch.client.call
+        orig_text = geom_batch.ctx.app().actions["edit_undo"].text
+        desync = [False]
+        geom_batch.ctx.app().actions["edit_undo"].text = (
+            lambda: "Undo Foreign" if desync[0] else orig_text()
+        )
+
+        def inject_desync(op, params=None):
+            if op == "doc.crop":
+                desync[0] = True
+            return orig_call(op, params)
+
+        geom_batch.client.call = inject_desync
+
+    reply = geom_batch.run(_steps(geom_batch.dest, dict(domain="geometry", command="+crop",
+                                                        params=dict(x=0, y=0, width=3, height=3))))
+    assert not reply["ok"] and not geom_batch.attempts and geom_batch.dest.read_bytes() == b"old"
+    assert reply["error"]["details"]["failed_step"] == 3
+    assert reply["error"]["details"]["failed_effect"]["phase"] == "check_composite"
+
+
+@pytest.mark.parametrize("op,bad_params", [
+    ("doc.crop", dict(x=0, y=0, width=100, height=10)),
+    ("doc.resize_canvas", dict(x=0, y=0, width=0, height=10)),
+])
+def test_geometry_preflight_rejection_reports_not_applied(op, bad_params):
+    from krita_relay_bridge.dispatch import Dispatcher
+
+    doc = FakeDocument(width=40, height=20)
+    ctx = make_context(single_document(doc))
+    reply = Dispatcher(build_ops(ctx)).handle({"id": "g:bad", "op": op, "params": bad_params})
+    assert not reply["ok"] and reply["error"]["details"]["outcome"] == "not_applied"
+
+
+def test_geometry_exception_during_edit_reports_unknown():
+    from krita_relay_bridge.dispatch import Dispatcher
+
+    doc = FakeDocument(width=40, height=20)
+
+    def boom(x, y, w, h):
+        raise RuntimeError("boom")
+
+    doc.crop = boom
+    ctx = make_context(single_document(doc))
+    reply = Dispatcher(build_ops(ctx)).handle({
+        "id": "g:boom", "op": "doc.crop", "params": dict(x=0, y=0, width=10, height=10),
+    })
+    assert not reply["ok"]
+    assert reply["error"]["details"]["outcome"] == "unknown"
+    assert reply["error"]["details"]["last_action_unknown"] is True
+
+
 @pytest.mark.parametrize("middle", [
     dict(domain="geometry", command="+scale", params=dict(width=2, height=2)),
     dict(domain="geometry", command="+orient", params=dict(flip="horizontal")),

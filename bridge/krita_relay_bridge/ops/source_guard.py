@@ -486,22 +486,13 @@ def prepare_geometry_checks(doc_id, doc, checks, kind, rect_xywh):
                                                      document_id=doc_id)) from None
 
 
-def finish_geometry_checks(ctx, doc_id, doc, prepared, expected_size, before_history, expected_cmd):
+def finish_geometry_checks(ctx, doc_id, doc, prepared, expected_size):
     """Re-verify every tracked patch after crop/resize_canvas; return None on any doubt."""
     from .recolor import document_risks, layer_risks
-    from .undo import native_history
 
     try:
         if (doc.width(), doc.height()) != expected_size:
             return None
-        if before_history is not None:
-            after_history = native_history(ctx.app(), doc)
-            if after_history is None or after_history[2] != after_history[0] or after_history[0] != before_history[0] + 1:
-                return None
-            translate = getattr(ctx.app(), "krita_i18nc", None)
-            localized = translate("(qtundo-format)", expected_cmd) if translate else expected_cmd
-            if after_history[1] and after_history[1] != localized:
-                return None
         tracked_masks = {item["check"]["mask"] for item in prepared if item["check"]["mask"] is not None}
         updated = []
         empties = []

@@ -90,7 +90,73 @@ def test_gc_snapshots_enforces_ttl_count_bytes_and_cleans_orphans(tmp_path, monk
 
     # Reserve bytes forces eviction of older valid entries.
     monkeypatch.setattr(paths, "SNAPSHOT_MAX_BYTES", 40)
-    paths.gc_snapshots(now=now, reserve_count=0, reserve_bytes=0)
+    paths.gc_snapshots(now=now, reserve_count=0, reserve_bytes=20)
     assert {p.name for p in snap_dir.iterdir()} == {
-        f"snap-{sid}.{ext}" for sid in s_new[-2:] for ext in ("json", "bin")
+        f"snap-{s_new[-1]}.{ext}" for ext in ("json", "bin")
     }
+
+    # In-flight pending file protects its sibling .bin from orphan eviction.
+    inflight_id = "d" * 32
+    (snap_dir / f"snap-{inflight_id}.bin").write_bytes(b"z" * 16)
+    (snap_dir / f".pending-snap-{inflight_id}.json").write_text("{}", encoding="utf-8")
+    paths.gc_snapshots(now=now)
+    assert (snap_dir / f"snap-{inflight_id}.bin").exists()
+
+    # Oversized snapshot JSON (>65536 bytes) is rejected and removed.
+    big_id = "f" * 32
+    (snap_dir / f"snap-{big_id}.bin").write_bytes(b"z" * 16)
+    (snap_dir / f"snap-{big_id}.json").write_text("{" + " " * 70000 + "}", encoding="utf-8")
+    paths.gc_snapshots(now=now)
+    assert not (snap_dir / f"snap-{big_id}.bin").exists()
+    assert not (snap_dir / f"snap-{big_id}.json").exists()
+
+    # Concurrent commit race: pending json vanishes with FileNotFoundError on lstat after bin was seen.
+    from pathlib import Path
+
+    race_id = "e" * 32
+    race_bin = snap_dir / f"snap-{race_id}.bin"
+    race_json = snap_dir / f"snap-{race_id}.json"
+    race_pending = snap_dir / f".pending-snap-{race_id}.json"
+    race_bin.write_bytes(b"z" * 16)
+    race_meta = json.dumps({
+        "snapshot_id": race_id,
+        "created_at": now,
+        "expires_at": now + paths.SNAPSHOT_TTL_SECONDS,
+        "byte_size": 16,
+    })
+    race_pending.write_text(race_meta, encoding="utf-8")
+    real_iterdir = Path.iterdir
+    real_lstat = Path.lstat
+
+    def racing_iterdir(self):
+        if self == snap_dir:
+            return iter([race_bin, race_pending])
+        return real_iterdir(self)
+
+    def racing_lstat(self, *args, **kwargs):
+        if self == race_pending:
+            os.replace(race_pending, race_json)
+            raise FileNotFoundError(self)
+        return real_lstat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "iterdir", racing_iterdir)
+    monkeypatch.setattr(Path, "lstat", racing_lstat)
+    paths.gc_snapshots(now=now)
+    monkeypatch.setattr(Path, "iterdir", real_iterdir)
+    monkeypatch.setattr(Path, "lstat", real_lstat)
+    assert race_bin.exists() and race_json.exists()
+
+    # Symlinked snapshots directory is ignored (never traverses into target).
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / f"snap-{'e' * 32}.bin"
+    victim.write_bytes(b"keep")
+    sym_cache = tmp_path / "symcache"
+    sym_cache.mkdir()
+    try:
+        os.symlink(outside, sym_cache / "snapshots", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return
+    monkeypatch.setenv("KRITA_RELAY_CACHE_DIR", str(sym_cache))
+    paths.gc_snapshots(now=now)
+    assert victim.exists()

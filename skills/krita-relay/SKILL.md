@@ -13,7 +13,8 @@ Use the local `krita-relay` CLI. You identify the subject and choose the edit. K
 
 On Windows, run commands in the environment where the CLI is installed. Replace `/absolute/` in these examples with a full path such as `C:/Pictures/`. Quote paths containing spaces. Forward slashes also work inside JSON. Use PowerShell 7.3+ for the quoted JSON examples.
 
-- If the skill was copied without the CLI or plugin, see [Setup](#setup) below. Use `krita-relay doctor` to diagnose a connection problem.
+- If the skill was copied without the CLI or plugin, see [Setup](#setup) below. Use `krita-relay doctor` to diagnose a connection problem, open modal dialogs (`modal_open`), or missing Krita host capabilities (`host_capabilities`: `available`, `missing`, `unchecked`).
+- If a command returns `BUSY` with `error.details.reason` set to `"modal_open"`, Krita has an open modal dialog. Ask the user to close it in Krita before retrying. Never auto-dismiss dialogs or replay a write blindly when `outcome` is `"unknown"`.
 - Use `krita-relay status` to list open documents or `krita-relay status --doc` to inspect the active document, layer tree, selection and undo state. To open an image, use `krita-relay file +open --path /absolute/input.png`.
 - Check `ok` in each JSON response. On failure read `error.code` and `error.message`. The optional `--jq .image_path` projects a field into `result`. Help and version output are plain text.
 - Use the document ID from the open or inspection result as `$doc`. Pass `--doc "$doc"` on subsequent edits and queries. If the ID expires, identify the document again. Prefer a layer UUID from `result.document.layers` when names repeat.

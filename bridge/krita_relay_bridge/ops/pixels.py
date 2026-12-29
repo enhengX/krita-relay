@@ -242,13 +242,25 @@ def ops(ctx) -> dict:
                               f"layer {node.name()!r} has its own color space; convert it to the "
                               "document's color space first")
             uuid, name, bounds = node_uuid(node), node.name(), node.bounds()
-        x, y, w, h = bounds.x(), bounds.y(), bounds.width(), bounds.height()
-        if w <= 0 or h <= 0:
-            raise OpError(protocol.INVALID_PARAMS, f"layer {name!r} is empty")
-        if params.get("region") is not None:
-            scope = "canvas" if merged else "layer"
-            x, y, w, h = _intersect((x, y, w, h), rect(params["region"]),
-                                    f"region does not overlap the {scope} bounds")
+        exact = params.get("exact_region", False)
+        if not isinstance(exact, bool):
+            raise OpError(protocol.INVALID_PARAMS, "exact_region must be a boolean")
+        if exact and (sample or merged or params.get("guard_source", False)
+                      or "selection_path" in params or params.get("region") is None):
+            raise OpError(protocol.INVALID_PARAMS,
+                          "exact_region requires an explicit unguarded region on a single layer")
+        if exact:
+            x, y, w, h = rect(params["region"])
+            if min(x, y) < -(2**31) or max(x + w - 1, y + h - 1) >= 2**31:
+                raise OpError(protocol.INVALID_PARAMS, "region coordinates out of range")
+        else:
+            x, y, w, h = bounds.x(), bounds.y(), bounds.width(), bounds.height()
+            if w <= 0 or h <= 0:
+                raise OpError(protocol.INVALID_PARAMS, f"layer {name!r} is empty")
+            if params.get("region") is not None:
+                scope = "canvas" if merged else "layer"
+                x, y, w, h = _intersect((x, y, w, h), rect(params["region"]),
+                                        f"region does not overlap the {scope} bounds")
         guarded = params.get("guard_source", False)
         if not isinstance(guarded, bool) or (guarded and (merged or params.get("layer") != uuid)):
             raise OpError(protocol.INVALID_PARAMS, "guard_source requires an explicit layer UUID")

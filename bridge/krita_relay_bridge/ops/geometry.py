@@ -63,67 +63,71 @@ def _mirrored_selection(doc, axis, selection, saved, default):
     return result
 
 
-def _geometry_write(ctx, doc_id, doc, expected_cmd, expected_size, apply_edit, checks, prepared):
-    with WriteEffect(doc_id) as effect:
-        before_history = read_history(ctx, doc)
-        sync_active_view(ctx.app())
-        effect.begin("apply_geometry")
-        apply_edit()
-        if checks is not None:
-            doc.refreshProjection()
+def _geometry_write(ctx, doc_id, doc, effect, expected_cmd, expected_size, apply_edit, checks, prepared):
+    was_active = active_target_view(ctx.app(), doc) is not None
+    before_history = read_history(ctx, doc)
+    sync_active_view(ctx.app())
+    effect.begin("apply_geometry")
+    apply_edit()
+    if checks is not None:
+        doc.refreshProjection()
 
-        def verify():
-            after = read_history(ctx, doc)
-            if (confirmed_command(ctx, doc, before_history, after, expected_cmd)
-                    and (doc.width(), doc.height()) == expected_size):
-                effect.steps = 1
-                return after
-            effect.history_unknown = True
-            return None
+    def verify():
+        after = read_history(ctx, doc)
+        if (confirmed_command(ctx, doc, before_history, after, expected_cmd)
+                and (doc.width(), doc.height()) == expected_size):
+            effect.steps = 1
+            return after
+        effect.history_unknown = True
+        return None
 
-        res = write_result(ctx, doc_id, doc, 1, verify=verify)
-        effect.pending = False
-        effect.applied = True
-        if checks is not None:
-            updated = finish_geometry_checks(ctx, doc_id, doc, prepared, expected_size, before_history, expected_cmd)
-            if updated is not None:
-                res["export_checks"] = updated
-        return effect.success(res)
+    res = write_result(ctx, doc_id, doc, 1, verify=verify)
+    effect.pending = False
+    effect.applied = True
+    if checks is not None and (effect.steps == 1 or (not was_active and active_target_view(ctx.app(), doc) is None)):
+        updated = finish_geometry_checks(ctx, doc_id, doc, prepared, expected_size)
+        if updated is not None:
+            res["export_checks"] = updated
+    return effect.success(res)
 
 
 def ops(ctx) -> dict:
     def crop(params):
-        x, y, w, h = _rect(params)
-        doc_id, doc = ctx.documents.resolve(params.get("document_id"))
-        if x < 0 or y < 0 or x + w > doc.width() or y + h > doc.height():
-            raise OpError(protocol.INVALID_PARAMS,
-                          f"crop rectangle {x},{y} {w}x{h} must lie inside the "
-                          f"{doc.width()}x{doc.height()} canvas")
-        checks = params.get("recolor_checks")
-        prepared = prepare_geometry_checks(doc_id, doc, checks, "crop", (x, y, w, h)) if checks is not None else None
-        if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
-            res = write_result(ctx, doc_id, doc, 0, edited=False)
-            if checks is not None:
-                res["export_checks"] = checks
-            return res
-        return _geometry_write(ctx, doc_id, doc, "Crop Image", (w, h),
-                               lambda: doc.crop(x, y, w, h), checks, prepared)
+        with WriteEffect(None) as effect:
+            x, y, w, h = _rect(params)
+            doc_id, doc = ctx.documents.resolve(params.get("document_id"))
+            effect.document_id = doc_id
+            if x < 0 or y < 0 or x + w > doc.width() or y + h > doc.height():
+                raise OpError(protocol.INVALID_PARAMS,
+                              f"crop rectangle {x},{y} {w}x{h} must lie inside the "
+                              f"{doc.width()}x{doc.height()} canvas")
+            checks = params.get("recolor_checks")
+            prepared = prepare_geometry_checks(doc_id, doc, checks, "crop", (x, y, w, h)) if checks is not None else None
+            if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
+                res = write_result(ctx, doc_id, doc, 0, edited=False)
+                if checks is not None:
+                    res["export_checks"] = checks
+                return res
+            return _geometry_write(ctx, doc_id, doc, effect, "Crop Image", (w, h),
+                                   lambda: doc.crop(x, y, w, h), checks, prepared)
 
     def resize_canvas(params):
-        x, y, w, h = _rect(params)
-        _target_size(w, h)
-        doc_id, doc = ctx.documents.resolve(params.get("document_id"))
-        checks = params.get("recolor_checks")
-        prepared = (prepare_geometry_checks(doc_id, doc, checks, "resize_canvas", (x, y, w, h))
-                    if checks is not None else None)
-        if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
-            # KisImage::resizeImageImpl returns early without pushing undo when the rect is unchanged
-            res = write_result(ctx, doc_id, doc, 0, edited=False, note=f"canvas already {w}x{h}; nothing changed")
-            if checks is not None:
-                res["export_checks"] = checks
-            return res
-        return _geometry_write(ctx, doc_id, doc, "Resize Image", (w, h),
-                               lambda: doc.resizeImage(x, y, w, h), checks, prepared)
+        with WriteEffect(None) as effect:
+            x, y, w, h = _rect(params)
+            _target_size(w, h)
+            doc_id, doc = ctx.documents.resolve(params.get("document_id"))
+            effect.document_id = doc_id
+            checks = params.get("recolor_checks")
+            prepared = (prepare_geometry_checks(doc_id, doc, checks, "resize_canvas", (x, y, w, h))
+                        if checks is not None else None)
+            if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
+                # KisImage::resizeImageImpl returns early without pushing undo when the rect is unchanged
+                res = write_result(ctx, doc_id, doc, 0, edited=False, note=f"canvas already {w}x{h}; nothing changed")
+                if checks is not None:
+                    res["export_checks"] = checks
+                return res
+            return _geometry_write(ctx, doc_id, doc, effect, "Resize Image", (w, h),
+                                   lambda: doc.resizeImage(x, y, w, h), checks, prepared)
 
     def scale(params):
         w, h = _int(params, "width", 1), _int(params, "height", 1)

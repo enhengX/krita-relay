@@ -66,7 +66,9 @@ def _save_pair(tmp_path, monkeypatch, before_bgra: np.ndarray, after_bgra: np.nd
     src = tmp_path / "before.bin"
     after = tmp_path / "after.bin"
     src.write_bytes(before_bgra.tobytes())
+    paths.private_file(src)
     after.write_bytes(after_bgra.tobytes())
+    paths.private_file(after)
     csize = canvas_size or ({"width": w, "height": h} if full_canvas else {"width": w + 4, "height": h + 4})
     meta = {
         "document_id": "doc-" + "a" * 32 + "-1",
@@ -247,6 +249,7 @@ def test_snapshot_storage_security_ttl_tamper_and_eviction(tmp_path, monkeypatch
     ids = []
     for _ in range(5):
         src.write_bytes(before.tobytes())
+        paths.private_file(src)
         ids.append(diff.save_snapshot(src, {
             "document_id": "doc-" + "a" * 32 + "-1", "uuid": "merged", "name": "merged",
             "x": 0, "y": 0, "width": 4, "height": 4,
@@ -389,3 +392,125 @@ def test_snapshot_rejects_malformed_document_id(tmp_path, monkeypatch, capsys):
     assert code == 1 and reply["error"]["code"] == protocol.PROTOCOL_MISMATCH
     snap_dir = paths.cache_dir() / "snapshots"
     assert not snap_dir.exists() or not list(snap_dir.iterdir())
+
+
+@pytest.mark.parametrize("shrink_to", ["partial", "empty"])
+def test_single_layer_diff_succeeds_when_layer_bounds_shrink_or_empty(tmp_path, monkeypatch, capsys, shrink_to):
+    env = _make_snapshot_env(tmp_path, monkeypatch, capsys, width=4, height=4)
+    snap = env.run("canvas", "+snapshot", "--layer", "Photo")["result"]
+    if shrink_to == "partial":
+        env.layer._bounds = (1, 1, 2, 2)
+        env.layer.pixels = bytes([10, 20, 30, 255]) * 4
+        expected_changed = 12
+    else:
+        env.layer._bounds = (0, 0, 0, 0)
+        env.layer.pixels = b""
+        expected_changed = 16
+    res = env.run("canvas", "+diff", "--before", snap["snapshot_id"], "--layer", "Photo", "--preserve-alpha")["result"]
+    assert res["changed_pixels"] == expected_changed
+    assert res["alpha_changed_pixels"] == expected_changed
+    assert res["verdict"] == "fail" and res["violations"] == ["alpha_changed"]
+
+
+def test_save_and_load_snapshot_validate_strict_schema_and_redact_paths(tmp_path, monkeypatch):
+    before = np.full((4, 4, 4), (10, 20, 30, 255), dtype=np.uint8)
+    record, bin_path, _ = _save_pair(tmp_path, monkeypatch, before, before, full_canvas=False, origin=(1, 1))
+    json_path = paths.cache_dir() / "snapshots" / f"snap-{record['snapshot_id']}.json"
+
+    # Spoofed full_canvas ("false" string or True on partial snapshot) must be rejected.
+    for spoof in ("false", True):
+        bad = {**record, "full_canvas": spoof}
+        json_path.write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(protocol.OpError, match="expired"):
+            diff.load_snapshot(record["snapshot_id"])
+
+    # Malformed Bridge metadata raises PROTOCOL_MISMATCH (never KeyError) and missing file redacts path.
+    src = tmp_path / "missing-secret.bin"
+    with pytest.raises(protocol.OpError) as err:
+        diff.save_snapshot(src, {
+            "document_id": "doc-" + "a" * 32 + "-1", "uuid": "merged", "name": "merged",
+            "x": 0, "y": 0, "width": 4, "height": 4,
+            "color_model": "RGBA", "color_depth": "U8", "color_profile": "sRGB",
+            "channel_order": "BGRA", "bytes_per_pixel": 4, "frame": 0,
+        }, scope="composite", canvas_size={"width": 4, "height": 4})
+    assert str(tmp_path) not in err.value.message
+
+    with pytest.raises(protocol.OpError) as bad_meta:
+        diff.save_snapshot(bin_path, {"document_id": "doc-" + "a" * 32 + "-1"}, scope="composite",
+                           canvas_size={"width": 4, "height": 4})
+    assert bad_meta.value.code == protocol.PROTOCOL_MISMATCH
+
+
+def test_diff_norm1000_partial_batch_block_u16_preview_and_f16_rejected(tmp_path, monkeypatch, capsys):
+    # norm1000 allow_rect + partial snapshot blocks batch export at check_diff.
+    env = _make_snapshot_env(tmp_path, monkeypatch, capsys, width=10, height=10)
+    dest = tmp_path / "out.png"
+    dest.write_bytes(b"old")
+    snap = env.run("canvas", "+snapshot", "--region", '{"x":0,"y":0,"width":5,"height":5}')["result"]
+    assert snap["full_canvas"] is False
+    steps = [
+        dict(domain="canvas", command="+diff",
+             params=dict(before=snap["snapshot_id"], coord_space="norm1000",
+                         allow_rect=dict(x=0, y=0, width=500, height=500))),
+        dict(domain="file", command="+export", params=dict(path=str(dest), overwrite=True)),
+    ]
+    code = app.main(["batch", "--steps", json.dumps(steps)])
+    reply = json.loads(capsys.readouterr().out)
+    assert code == 1 and reply["error"]["details"]["results"][0]["verdict"] == "partial"
+    assert reply["error"]["details"]["failed_effect"]["phase"] == "check_diff"
+    assert dest.read_bytes() == b"old"
+
+    # U16 diff preview writes valid PNG and preserves highlight.
+    u16_before = np.full((6, 6, 4), (1000, 2000, 3000, 65535), dtype=np.uint16)
+    u16_after = u16_before.copy()
+    u16_after[5, 5] = (60000, 1000, 1000, 65535)
+    rec, bpath, apath = _save_pair(tmp_path, monkeypatch, u16_before, u16_after, depth="U16")
+    metrics, preview = diff.diff_files(bpath, apath, rec, allow_rect={"x": 0, "y": 0, "width": 2, "height": 2},
+                                       preview_max_size=6)
+    assert metrics["outside_pixels"] == 1 and preview is not None and tuple(preview[5, 5].tolist()) == (40, 40, 255)
+
+    # Unsupported F16 rejected cleanly.
+    with pytest.raises(protocol.OpError) as err:
+        diff.save_snapshot(bpath, {
+            "document_id": "doc-" + "a" * 32 + "-1", "uuid": "merged", "name": "merged",
+            "x": 0, "y": 0, "width": 4, "height": 4,
+            "color_model": "RGBA", "color_depth": "F16", "color_profile": "sRGB",
+            "channel_order": "RGBA", "bytes_per_pixel": 8, "frame": 0,
+        }, scope="composite", canvas_size={"width": 4, "height": 4})
+    assert err.value.code == protocol.UNSUPPORTED_OPERATION
+
+
+def test_save_snapshot_exdev_fallback_preserves_privacy_and_removes_source(tmp_path, monkeypatch):
+    import errno
+
+    monkeypatch.setenv("KRITA_RELAY_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("KRITA_RELAY_CACHE_DIR", str(tmp_path / "cache"))
+    before = np.full((4, 4, 4), (10, 20, 30, 255), dtype=np.uint8)
+    src = tmp_path / "cross-device.bin"
+    src.write_bytes(before.tobytes())
+    paths.private_file(src)
+
+    real_replace = os.replace
+    failed_once = [False]
+
+    def cross_device_once(old, new):
+        if not failed_once[0] and Path(old) == src:
+            failed_once[0] = True
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_replace(old, new)
+
+    monkeypatch.setattr(os, "replace", cross_device_once)
+    snap = diff.save_snapshot(src, {
+        "document_id": "doc-" + "a" * 32 + "-1", "uuid": "merged", "name": "merged",
+        "x": 0, "y": 0, "width": 4, "height": 4,
+        "color_model": "RGBA", "color_depth": "U8", "color_profile": "sRGB-elle-V2-srgbtrc.icc",
+        "channel_order": "BGRA", "bytes_per_pixel": 4, "frame": 0,
+    }, scope="composite", canvas_size={"width": 4, "height": 4})
+    assert failed_once[0] is True
+    assert not src.exists()
+    record, bin_path = diff.load_snapshot(snap["snapshot_id"])
+    assert bin_path.read_bytes() == before.tobytes()
+    if os.name != "nt":
+        assert (bin_path.stat().st_mode & 0o777) == 0o600
+        json_path = paths.cache_dir() / "snapshots" / f"snap-{record['snapshot_id']}.json"
+        assert (json_path.stat().st_mode & 0o777) == 0o600

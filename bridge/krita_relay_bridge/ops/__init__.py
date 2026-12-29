@@ -13,6 +13,10 @@ def _no_events() -> None:
     pass
 
 
+def _no_modal() -> object:
+    return None
+
+
 @dataclass
 class OpContext:
     app: Callable[[], object]
@@ -21,6 +25,7 @@ class OpContext:
     process_events: Callable[[], None] = _no_events
     undo_capacity: Callable[[object], float] | None = None
     confine_cache_paths: bool = True
+    active_modal: Callable[[], object] = _no_modal
 
 
 def build_ops(ctx: OpContext) -> dict[str, Op]:
