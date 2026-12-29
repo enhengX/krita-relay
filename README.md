@@ -1,58 +1,42 @@
 # KritaRelay
 
-[简体中文](README.zh-CN.md) · [Agent setup](#agent-setup) · [Import the skill](#import-and-use-the-skill) · [Try an edit](#try-an-edit) · [Gallery](#gallery) · [Commands](#commands)
+[简体中文](README.zh-CN.md) · [Agent setup](#agent-setup) · [Try an edit](#try-an-edit) · [Gallery](#gallery) · [Skills](#import-and-use-the-skill) · [Commands](#commands) · [Troubleshooting](#troubleshooting)
 
-KritaRelay lets visual agents like Codex and Claude Code edit images directly in Krita. Describe the change you want. Your agent looks at the canvas, locates the subject and edits the layers. You can undo the edit, fine-tune it or keep painting in Krita.
+KritaRelay lets Codex, Claude Code and Cursor Agent edit images directly in Krita. Describe what you want to change. Your agent inspects the canvas, locates the subject and edits the layers. You can undo the edit, fine-tune it or keep painting in Krita.
 
 ![Headphone ad, tiger print, souvenir train ticket and market poster made with KritaRelay](assets/banner-en.png)
 
 ## Agent setup
 
-KritaRelay supports **Krita 5 (Qt5 / PyQt5) on macOS and Windows x64**, including the portable Windows build. The [PyPI package](https://pypi.org/project/krita-relay/) includes the CLI, plugin and skill. Windows requires KritaRelay 0.2.0 or later.
+Install **Krita 5 (Qt5 / PyQt5) on macOS or Windows x64** first. The portable Windows build works too. The [PyPI package](https://pypi.org/project/krita-relay/) includes the CLI, Krita plugin and skill. You don't need to clone this repository.
 
-Use a local agent that can view images, read and write files and run shell commands. Open **your image project folder** in the agent and send this message.
+Open **your image project folder** in a local agent that can view images, read and write files and run commands. Use the same system account as Krita. On Windows, use a native shell such as PowerShell.
+
+**Paste the same prompt into whichever agent you use.**
+
+- **Codex** — Use a local session in the desktop app, CLI or IDE extension.
+- **Cursor** — Select **Agent** mode in the chat panel.
+- **Claude Code**, [Gemini CLI](https://geminicli.com/docs/cli/skills/), [OpenCode](https://opencode.ai/docs/skills/) or [GitHub Copilot CLI](https://docs.github.com/en/copilot/concepts/customizations/agent-skills) — Start the agent in your project root and paste the prompt into chat.
 
 ```text
-Install KritaRelay. If uv is missing, follow its official installation guide first.
-Install the CLI from PyPI.
-- On Windows x64, run uv tool install "krita-relay>=0.2.0"
-- On macOS, run uv tool install krita-relay
-From the root of this image project, choose one command to install the Krita plugin and skill.
-- For Codex, run krita-relay setup
-- For Claude Code, run krita-relay setup --target claude
-- For a custom skills directory, run krita-relay setup --dest "<absolute path to skills>"
-Read SKILL.md in result.skill.path and show me how to enable the plugin.
-Wait for me to restart Krita, then run krita-relay doctor and confirm result.bridge_connected is true.
+Install KritaRelay for me. If uv is missing, install it using its official guide.
+Install the CLI with uv tool install "krita-relay>=0.2.0".
+Run krita-relay setup from the project root. Only add --target claude in Claude Code.
+Read SKILL.md in the directory returned as result.skill.path.
+Show me how to enable KritaRelay Bridge. Wait for me to reply “Restarted”.
+Then run krita-relay doctor and check that result.bridge_connected is true.
+If the connection fails, tell me what to do next.
 ```
 
-**Enable the plugin** in Krita. If Krita was open during installation, restart it first so it can discover the plugin. Open **Settings → Configure Krita** on Windows or **Preferences** on macOS. Under **Python Plugin Manager**, enable **KritaRelay Bridge**, restart Krita and tell your agent you've restarted it. See [Krita's plugin guide](https://docs.krita.org/en/user_manual/python_scripting/install_custom_python_plugin.html).
+Already have the plugin and want to switch projects or agents? [Reuse or install just the skill](#import-and-use-the-skill).
 
-On Windows, the default plugin directory is `%APPDATA%\krita\pykrita`. For a custom resource folder, set `$env:KRITA_RELAY_PYKRITA_DIR` to its `pykrita` directory before running `setup`. Use absolute file paths such as `krita-relay file +open --path "C:\Image Project\sample.png"`.
+### Enable the plugin in Krita
 
-## Import and use the skill
+1. Open Krita once the agent finishes installing the plugin. If Krita was already running, restart it so it can discover the plugin.
+2. Open **Settings → Configure Krita** on Windows or **Preferences** on macOS. In **Python Plugin Manager**, check **KritaRelay Bridge** and confirm.
+3. Restart Krita, leave it open and reply **Restarted** in the same chat.
 
-`setup` already installed the skill for this project. **For a new project or another agent**, install just the skill from the target project root.
-
-| Agent | Skill-only command | Default directory | Invoke in chat |
-| --- | --- | --- | --- |
-| [Codex](https://developers.openai.com/codex/skills/) | `krita-relay skill install` | `.agents/skills/krita-relay/` | `$krita-relay` in CLI / IDE |
-| [Claude Code](https://code.claude.com/docs/en/skills) | `krita-relay skill install --target claude` | `.claude/skills/krita-relay/` | `/krita-relay` |
-
-- **For all projects**, append `--scope global` to `setup` or either command above. The skill goes in `~/.agents/skills/krita-relay/` or `~/.claude/skills/krita-relay/`, respectively.
-- **For other agents**, run `krita-relay skill install --dest "/path/to/skills"`. Pass the parent directory. The installer creates `krita-relay/` inside it. Omit `--target` and `--scope` with `--dest`.
-- **To import manually**, copy the entire [`skills/krita-relay/`](skills/krita-relay/) folder into the agent's skills directory, including `SKILL.md` and `references/`. The CLI and plugin are still required. If the current session hasn't picked up the skill, ask the agent to read `SKILL.md` directly.
-
-<details>
-<summary>Missing command, connection issues, upgrades and removal</summary>
-
-- Follow the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) for your platform. If `krita-relay` isn't on your PATH, run `uv tool update-shell` and reopen the terminal and agent.
-- If the required version is unavailable on PyPI, run `uv tool install .` from the root of this checkout, then switch back to your image project for `setup`. For Windows development and testing, see [Contributing](CONTRIBUTING.md#windows-with-conda).
-- If the connection fails, check `error.details.next_step` in the output of `krita-relay doctor`. When connected, `doctor` also reports open modal dialogs (`modal_open`) and three-state Krita host capability checks (`host_capabilities`). To add just the plugin to an existing CLI installation, run `krita-relay bridge install`.
-- To switch from a GitHub installation to PyPI, run `uv tool install --reinstall krita-relay`. For future updates, run `uv tool upgrade krita-relay`.
-- After either change, rerun `setup` with the original options and restart Krita. Update other projects with `skill install`. If previous Bridge or skill files differ, check `result.bridge.warnings` or `result.skill.warnings` for the backup path. Standalone installs report it in `result.warnings`.
-- To uninstall, disable the plugin and quit Krita. Run `uv tool uninstall krita-relay` for a uv installation or `python -m pip uninstall krita-relay` in the Conda environment. Remove only `krita_relay_bridge/` and `krita_relay_bridge.desktop` from `~/Library/Application Support/krita/pykrita/` on macOS or `%APPDATA%\krita\pykrita` on Windows. Save any custom edits before removing the installed skill folder.
-
-</details>
+If `krita-relay doctor` returns `true` for both `ok` and `result.bridge_connected`, the agent is connected. If `result.modal_open` is `true`, close the dialog in Krita before editing. [Connection failed?](#troubleshooting)
 
 ## Try an edit
 
@@ -75,39 +59,34 @@ Hide the new color layer in Krita to see the original red lettering. Save as `.k
 
 ![Original headphones, transparent cutout, waveform background and finished ad](assets/process-en.png)
 
-<details>
-<summary>More examples · Print, ticket, glazes and screenshot annotations</summary>
-
 | Remove the white paper and keep fine ink strokes | Extend the canvas and draw a ticket stub |
 | --- | --- |
 | ![Tiger print](assets/tiger.png) | ![Coastal railway ticket](assets/train.png) |
 | **Try three glazes on one teapot** | **Cover an email address and magnify the Save button** |
 | ![Blue, green and red glazes](assets/tea.png) | ![Opaque cover, spotlight, close-up and arrow](assets/profile.png) |
 
-</details>
-
 An agent created these examples from synthetic images using `krita-relay` in Krita 5.3.2.1. Sample images are available only in the repository.
+
+## Import and use the skill
+
+`setup` installs the skill in `.agents/skills/krita-relay/` by default. Codex, Cursor, Gemini CLI, OpenCode and GitHub Copilot CLI can share this copy in the same project. Claude Code uses `.claude/skills/krita-relay/`.
+
+For a new project or a different skill directory, run the matching command from the target project root. You can keep the existing Krita plugin.
+
+| Agent | Install just the skill | Invoke in chat |
+| --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/skills/) | `krita-relay skill install` | Type `$krita-relay` in the CLI or IDE |
+| [Cursor](https://cursor.com/docs/skills) | `krita-relay skill install` | Type `/` and select `krita-relay` |
+| Gemini CLI, OpenCode, GitHub Copilot CLI | `krita-relay skill install` | Ask to edit with KritaRelay |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `krita-relay skill install --target claude` | Type `/krita-relay` |
+
+- **For all projects**, add `--scope global` to `setup` or `skill install`. The default directory is `~/.agents/skills/krita-relay/`. With `--target claude`, it is `~/.claude/skills/krita-relay/`.
+- **For a custom directory**, run `krita-relay setup --dest "/path/to/skills"` or just `krita-relay skill install --dest "/path/to/skills"`. Pass the parent directory. The installer creates `krita-relay/` inside it. Omit `--target` and `--scope` with `--dest`.
+- **To import manually**, copy the entire [`skills/krita-relay/`](skills/krita-relay/) folder into the agent's skills directory, including `SKILL.md` and `references/`. The CLI and plugin are still required. If the current session hasn't picked up the skill, ask the agent to read `SKILL.md` directly.
 
 ## Commands
 
-Run `krita-relay schema` to list commands or `krita-relay schema adjust +recolor` to inspect one. See [colors and photos](skills/krita-relay/references/color.md), [geometry and layers](skills/krita-relay/references/geometry.md), [annotations and covers](skills/krita-relay/references/annotate.md) and [batches and undo](skills/krita-relay/SKILL.md#batch-and-recover) for examples.
-
-If a write fails, inspect `error.details` or, for a batch, `error.details.failed_effect`. Check `outcome`, `phase`, `op_id`, `document_id`, `created_uuids` and `last_action_unknown`. Sending a request does not guarantee delivery. For `partial`, `applied` or `unknown`, check the document and history before acting. Created UUIDs identify objects observed during the edit. Recheck their placement after `recheck_attachments`. An `applied` edit followed by a `cleanup` error has already taken effect.
-
-Batch `completed`, `results` and `undo_steps` cover completed steps only. `confirmed_undo_steps` is a lower bound across the batch, including the failed step. If `undo_steps_unknown` is true, the total is uncertain. Never replay a write or undo automatically.
-
-For faster PNG export, use `krita-relay file +export --path /absolute/result.png --fast-png`. In a batch, set `"fast_png": true` in that export step's `params`. Compression level 1 is lossless and may produce larger files. Speed varies by image. Omit the flag for Krita's defaults. If the Bridge lacks `fast_png_v1`, run `krita-relay bridge install` and restart Krita before using this option.
-
-To save an editable layered `.kra` copy without modifying the open document or its undo history, use `krita-relay file +save-copy --doc "$doc" --path /absolute/copy.kra`. It creates a new file only (refusing existing destinations and the source path), verifies the staged archive and a headless reopen before publishing, and requires `save_copy_v1`.
-
-The Bridge compares the layer tree, the composite, and the current frame’s raw paint, transparency mask, filter mask and selection mask pixels, including hidden layers. `layers_verified` counts tree entries, including masks. It does not certify every animation frame or vector object. If Krita cannot close the verification document, the operation reports `close_save_copy` and leaves the destination untouched.
-
-Exports (including `--overwrite`) check PNG/JPEG structure, decode the staged image and verify its dimensions before publishing. In batches that recolor and then export, `geometry +crop` and `geometry +resize-canvas` recheck the affected layers (requiring `recolor_geometry_v1`). Place `+scale` or `+orient` before recoloring, or export separately after inspecting the composite.
-
-`+enhance`, `+keep-color`, `+remove-background` and `+line-art` require `source_guard_v1`. If the source changes during processing, inspect the layer and any partial edits before trying again.
-
-<details>
-<summary>Show editing commands</summary>
+Run `krita-relay schema` to see what your installed version supports or `krita-relay schema adjust +recolor` to inspect one command. The table includes [unreleased features](CHANGELOG.md#unreleased) such as `+snapshot`, `+diff` and `+save-copy`.
 
 | Task | Command | Subcommands or flags |
 | --- | --- | --- |
@@ -122,7 +101,55 @@ Exports (including `--overwrite`) check PNG/JPEG structure, decode the staged im
 | Undo and redo | `krita-relay undo` | `+undo` `+redo` |
 | Run steps on one document | `krita-relay batch` | `--steps` |
 
-</details>
+See [colors and photos](skills/krita-relay/references/color.md), [geometry and layers](skills/krita-relay/references/geometry.md), [annotations and covers](skills/krita-relay/references/annotate.md) and [batches and undo](skills/krita-relay/SKILL.md#batch-and-recover) for examples.
+
+### Export images and save layered copies
+
+Use absolute paths for files, for example `krita-relay file +open --path "C:\Image Project\sample.png"` on Windows. In the examples below, `$doc` is the document ID returned when you open the image.
+
+**For PNG and JPEG exports**, the plugin checks the file structure, decodes the temporary image and verifies its dimensions before atomically publishing the file. The same checks apply with `--overwrite`.
+
+- **For faster PNG export**, run `krita-relay file +export --path /absolute/result.png --fast-png`. In a batch, set `"fast_png": true` in that export step's `params`. Compression level 1 is lossless and may produce larger files. Speed varies by image. Omit the flag for Krita's defaults. If the Bridge lacks `fast_png_v1`, run `krita-relay bridge install` and restart Krita.
+- **To recolor and export in one batch**, you can run `geometry +crop` or `geometry +resize-canvas` between those steps. The plugin rechecks the affected layers using `recolor_geometry_v1`. Place `+scale` and `+orient` before recoloring, or export separately after inspecting the composite.
+
+**To keep editable layers**, run `krita-relay file +save-copy --doc "$doc" --path /absolute/copy.kra`. This requires `save_copy_v1`. It creates a new file, refuses to overwrite the source or any existing file, and leaves the open document and its undo history unchanged.
+
+The Bridge checks the temporary `.kra` archive and reopens it in the background. It compares the layer tree, the composite and the current frame's raw pixels for paint layers, transparency masks, filter masks and selection masks. It checks hidden layers too. This check doesn't cover every animation frame or vector object. `layers_verified` counts tree entries, including masks. If Krita cannot close the verification document, the command reports `close_save_copy` and leaves the destination untouched.
+
+### Recover from a failed edit or batch
+
+**Check the document and its history before acting. Never replay a write or undo automatically.** The plugin may have missed the request or already applied some changes. Inspect `error.details` for a single command or `error.details.failed_effect` for a batch.
+
+- Match the operation and document using `op_id` and `document_id`. If `outcome` is `partial`, `applied` or `unknown`, review the actual changes and `last_action_unknown`. If `outcome` is `applied` and `phase` is `cleanup`, the edit succeeded and cache cleanup failed.
+- `created_uuids` lists objects confirmed during the edit. If you see `recheck_attachments`, verify their current placement in the layer tree.
+- Batch `completed`, `results` and `undo_steps` cover completed steps only. `confirmed_undo_steps` is a lower bound that includes confirmed changes in the failed step. If `undo_steps_unknown` is true, the total is uncertain.
+
+`+enhance`, `+keep-color`, `+remove-background` and `+line-art` require `source_guard_v1`. If the source changes during processing, inspect the layer and any partial edits before trying again.
+
+## Troubleshooting
+
+| Problem | What to do |
+| --- | --- |
+| `uv` or `krita-relay` is missing | Follow the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/). If the installed CLI isn't on your PATH, run `uv tool update-shell` and reopen the terminal and agent. |
+| Krita can't find the plugin | Restart Krita after installation and check the [Python Plugin Manager](https://docs.krita.org/en/user_manual/python_scripting/install_custom_python_plugin.html). If only the plugin is missing, run `krita-relay bridge install`. |
+| Installation fails on Windows | Install KritaRelay 0.2.0 or later on native Windows x64. Running Linux uv inside WSL puts the plugin in a different directory. |
+| You changed Krita's resource folder | Set `KRITA_RELAY_PYKRITA_DIR` to the actual `pykrita` directory before running `setup`. Windows defaults to `%APPDATA%\krita\pykrita`. |
+| The plugin is enabled but the agent can't connect | Keep Krita open, run `krita-relay doctor` and check `error.details.next_step`. If `modal_open` is `true`, close the dialog in Krita and check again. Versions with `host_capabilities` also report available, missing and unchecked capabilities. |
+| The plugin installed but the skill failed | Check the directory in the error and preserve local changes. Resolve any conflict and retry just the [skill installation](#import-and-use-the-skill). |
+| The version you need isn't on PyPI | Run `uv tool install .` from the repository root, then switch back to your image project for `setup`. For Windows development and testing, see [Contributing](CONTRIBUTING.md#windows-with-conda). |
+
+## Upgrade and uninstall
+
+**To upgrade**, run `uv tool upgrade krita-relay`. If you installed from GitHub, switch to PyPI with `uv tool install --reinstall krita-relay`.
+
+Back up any custom edits to the plugin or skill before upgrading. After either change, rerun `setup` with the original options from your project root. Restart Krita and run `krita-relay doctor`. Update other projects with `skill install`. If the installer made backups, look for the paths in `result.bridge.warnings` or `result.skill.warnings`. Standalone installs report them in `result.warnings`.
+
+**To uninstall**, follow these steps.
+
+1. Disable KritaRelay Bridge and quit Krita.
+2. Run `uv tool uninstall krita-relay` for a uv installation or `python -m pip uninstall krita-relay` in the Conda environment.
+3. Remove only `krita_relay_bridge/` and `krita_relay_bridge.desktop` from Krita's plugin directory. The default is `~/Library/Application Support/krita/pykrita/` on macOS or `%APPDATA%\krita\pykrita` on Windows.
+4. Save any custom edits before removing each agent's `krita-relay/` skill folder.
 
 ## Privacy and license
 
