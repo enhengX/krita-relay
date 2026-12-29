@@ -423,13 +423,15 @@ def _steps(params) -> int:
 
 
 def _require_target(app, doc, doc_id, history, performed, *, pending=False):
-    if active_target_view(app, doc) is None:
+    view = active_target_view(app, doc)
+    if view is None:
         detail = ""
         if pending:
             history.mark_unknown()
             detail = "; last action outcome unknown"
         raise OpError(protocol.OPERATION_FAILED, f"document {doc_id}: active view changed; "
                                                   f"{performed} confirmed step(s){detail}")
+    return view
 
 
 def _step_confirmed(app, doc, direction, baseline, sides, fingerprint):
@@ -478,14 +480,18 @@ def ops(ctx) -> dict:
                     token = source[-1] if source else None
                     known = token is not None and token.matches(direction, fingerprint, side["command"])
                     action = _require_action(app, action_name)
-                    _require_target(app, doc, doc_id, history, performed)
+                    view = _require_target(app, doc, doc_id, history, performed)
                     check_deadline(deadline_mono, doc_id, performed)
-                    action.trigger()
-                    doc.waitForDone()
-                    _require_target(app, doc, doc_id, history, performed, pending=True)
-                    # Flush size and projection events before another crop/rotate undo so
-                    # stale OpenGL texture updates do not hit the next geometry change.
-                    ctx.process_events()
+                    try:
+                        action.trigger()
+                        doc.waitForDone()
+                        _require_target(app, doc, doc_id, history, performed, pending=True)
+                        # Deliver size and projection events before the next geometry change.
+                        ctx.process_events()
+                    finally:
+                        # Restoring a selection can queue layer changes even if
+                        # the action fails before the history cursor is confirmed.
+                        flush_layer_updates(app, doc, view)
                     _require_target(app, doc, doc_id, history, performed, pending=True)
                     if not _step_confirmed(app, doc, direction, baseline, sides, fingerprint):
                         history.mark_unknown()
