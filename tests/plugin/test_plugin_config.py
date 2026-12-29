@@ -95,7 +95,7 @@ def test_register_wires_configured_capacity_into_real_transport(private_config, 
         "hello": lambda _: {"protocol_version": protocol.PROTOCOL_VERSION},
         "status": blocker,
         "doc.info": lambda _: {},
-        "doc.crop": lambda _: calls.append("target"),
+        "doc.crop": lambda _, *, deadline_mono: calls.append("target"),
     })
     # The custom handlers are test libkis substitutes; startup, queue capacity,
     # transport and BUSY delivery all execute the product register wiring.

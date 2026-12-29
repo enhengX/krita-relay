@@ -1,4 +1,6 @@
 """Measure native RGB colors and replace matching pixels without changing alpha."""
+import math
+
 import cv2
 import numpy as np
 
@@ -14,16 +16,50 @@ def sample_color(rgba, depth):
     return {"color": "#" + _rgb8(pixel).tobytes().hex().upper(), "rgba": native.tolist()}
 
 
+def _nearest_component_point(labels, label, x, y, w, h, cx, cy) -> tuple[int, int]:
+    # math.ceil(c - 0.5) breaks exact .5 ties toward the smaller index (row-major order).
+    px, py = math.ceil(cx - 0.5), math.ceil(cy - 0.5)
+    if x <= px < x + w and y <= py < y + h and int(labels[py, px]) == label:
+        return px, py
+    rows = max(1, _BLOCK_PIXELS // w)
+    best = None
+    best_dist2 = math.inf
+    for row in range(y, y + h, rows):
+        end = min(y + h, row + rows)
+        ys, xs = np.nonzero(labels[row:end, x:x + w] == label)
+        if not ys.size:
+            continue
+        dx = (xs.astype(np.float64) + x) - cx
+        dy = (ys.astype(np.float64) + row) - cy
+        dist2 = dx * dx + dy * dy
+        nearest = int(np.argmin(dist2))
+        cand = float(dist2[nearest])
+        if cand < best_dist2:
+            best_dist2 = cand
+            best = (x + int(xs[nearest]), row + int(ys[nearest]))
+    if best is None:
+        raise ValueError(f"connected component {label} not found inside its bounding box")
+    return best
+
+
 def find_color(rgba, origin, *, color, tolerance, limit):
     mask = _match(rgba, color, tolerance)
-    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    count, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
     # Label zero is the background. Rank all components before limiting the response.
     components = stats[1:]
     largest = np.argsort(-components[:, cv2.CC_STAT_AREA], kind="stable")[:limit]
     matches = []
-    for x, y, w, h, area in components[largest].tolist():
-        matches.append({"rect": {"x": origin[0] + x, "y": origin[1] + y, "width": w, "height": h},
-                        "pixels": area})
+    for index in largest.tolist():
+        label = index + 1
+        x, y, w, h, area = stats[label].tolist()
+        sx, sy = _nearest_component_point(
+            labels, label, x, y, w, h, float(centroids[label, 0]), float(centroids[label, 1])
+        )
+        matches.append({
+            "rect": {"x": origin[0] + x, "y": origin[1] + y, "width": w, "height": h},
+            "pixels": area,
+            "sample_point": {"x": origin[0] + sx, "y": origin[1] + sy},
+        })
     total = int(components[:, cv2.CC_STAT_AREA].sum())
     return {"matched_pixels": total, "coverage": total / mask.size,
             "regions_found": count - 1, "matches": matches}

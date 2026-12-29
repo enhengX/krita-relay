@@ -15,10 +15,19 @@ from .undo import active_target_view, check_deadline, native_history, top_comman
 
 SRGB_PROFILE = "sRGB-elle-V2-srgbtrc.icc"
 BYTES_PER_CHANNEL = {"U8": 1, "U16": 2, "F16": 2, "F32": 4}
+MODEL_CHANNELS = {"RGBA": 4, "XYZA": 4, "LABA": 4, "YCbCrA": 4, "CMYKA": 5, "GRAYA": 2, "ALPHA": 1, "A": 1}
+PIXEL_MASKS = ("transparencymask", "filtermask", "selectionmask")
 CHANNEL_ORDER = {"U8": "BGRA", "U16": "BGRA", "F16": "RGBA", "F32": "RGBA"}
 MAX_PIXELS = 64 * 1024 * 1024
 MAX_PIXEL_BYTES = 256 * 1024 * 1024
 READABLE_LAYER_TYPES = ("paintlayer", "grouplayer", "clonelayer", "filllayer")
+
+
+def native_pixel_size(model, depth):
+    try:
+        return MODEL_CHANNELS[model] * BYTES_PER_CHANNEL[depth]
+    except KeyError:
+        raise OpError(protocol.UNSUPPORTED_OPERATION, f"Unsupported native {model}/{depth} pixels") from None
 
 
 def pixel_format(doc) -> dict:
@@ -242,13 +251,25 @@ def ops(ctx) -> dict:
                               f"layer {node.name()!r} has its own color space; convert it to the "
                               "document's color space first")
             uuid, name, bounds = node_uuid(node), node.name(), node.bounds()
-        x, y, w, h = bounds.x(), bounds.y(), bounds.width(), bounds.height()
-        if w <= 0 or h <= 0:
-            raise OpError(protocol.INVALID_PARAMS, f"layer {name!r} is empty")
-        if params.get("region") is not None:
-            scope = "canvas" if merged else "layer"
-            x, y, w, h = _intersect((x, y, w, h), rect(params["region"]),
-                                    f"region does not overlap the {scope} bounds")
+        exact = params.get("exact_region", False)
+        if not isinstance(exact, bool):
+            raise OpError(protocol.INVALID_PARAMS, "exact_region must be a boolean")
+        if exact and (sample or merged or params.get("guard_source", False)
+                      or "selection_path" in params or params.get("region") is None):
+            raise OpError(protocol.INVALID_PARAMS,
+                          "exact_region requires an explicit unguarded region on a single layer")
+        if exact:
+            x, y, w, h = rect(params["region"])
+            if min(x, y) < -(2**31) or max(x + w - 1, y + h - 1) >= 2**31:
+                raise OpError(protocol.INVALID_PARAMS, "region coordinates out of range")
+        else:
+            x, y, w, h = bounds.x(), bounds.y(), bounds.width(), bounds.height()
+            if w <= 0 or h <= 0:
+                raise OpError(protocol.INVALID_PARAMS, f"layer {name!r} is empty")
+            if params.get("region") is not None:
+                scope = "canvas" if merged else "layer"
+                x, y, w, h = _intersect((x, y, w, h), rect(params["region"]),
+                                        f"region does not overlap the {scope} bounds")
         guarded = params.get("guard_source", False)
         if not isinstance(guarded, bool) or (guarded and (merged or params.get("layer") != uuid)):
             raise OpError(protocol.INVALID_PARAMS, "guard_source requires an explicit layer UUID")
@@ -283,7 +304,9 @@ def ops(ctx) -> dict:
                           f"Krita returned {len(data)} bytes for a {w}x{h} "
                           f"{fmt['color_depth']} layer")
         meta = {"document_id": doc_id, "uuid": uuid, "name": name,
-                "x": x, "y": y, "width": w, "height": h, **fmt}
+                "x": x, "y": y, "width": w, "height": h,
+                "canvas_width": doc.width(), "canvas_height": doc.height(),
+                "frame": doc.currentTime(), **fmt}
         if sample:
             if fmt["color_depth"] not in ("U8", "U16"):
                 raise OpError(protocol.UNSUPPORTED_OPERATION, "Color inspection requires U8 or U16 RGBA pixels")

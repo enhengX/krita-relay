@@ -7,9 +7,11 @@ from .. import protocol
 from ..dispatch import OpError
 from ..qt_compat import QByteArray
 from .common import edit_without_selection, write_result
+from .outcomes import WriteEffect, confirmed_command, read_history
 from .selection import selection_default_pixel
 from .source_guard import finish_geometry_checks, prepare_geometry_checks
-from .undo import active_target_view, document_in_front, native_history, sync_active_view
+from .undo import (active_target_view, check_deadline, document_in_front, flush_layer_updates,
+                   native_history, sync_active_view)
 
 LIMIT = 100_000  # upper bound on dimensions and offsets to reject bogus inputs
 MAX_PIXELS = 64 * 1024 * 1024
@@ -62,60 +64,81 @@ def _mirrored_selection(doc, axis, selection, saved, default):
     return result
 
 
+def _geometry_write(ctx, doc_id, doc, effect, expected_cmd, expected_size, apply_edit, deadline_mono,
+                    checks=None, prepared=None):
+    was_active = active_target_view(ctx.app(), doc) is not None
+    before_history = read_history(ctx, doc)
+    sync_active_view(ctx.app())
+    check_deadline(deadline_mono, doc_id, 0)
+    effect.begin("apply_geometry")
+    apply_edit()
+    if checks is not None:
+        doc.refreshProjection()
+
+    def verify():
+        after = read_history(ctx, doc)
+        if (confirmed_command(ctx, doc, before_history, after, expected_cmd)
+                and (doc.width(), doc.height()) == expected_size):
+            effect.steps = 1
+            return after
+        effect.history_unknown = True
+        return None
+
+    res = write_result(ctx, doc_id, doc, 1, verify=verify)
+    # A missing history cursor is recoverable. Wrong dimensions must stop the
+    # batch even when the caller did not request any recolor checks.
+    if (res["width"], res["height"]) != expected_size:
+        raise OpError(protocol.OPERATION_FAILED,
+                      f"Expected {expected_size[0]}x{expected_size[1]} after {expected_cmd}, "
+                      f"got {res['width']}x{res['height']}. Inspect the canvas before retrying.")
+    effect.pending = False
+    effect.applied = True
+    if checks is not None and (effect.steps == 1 or (not was_active and active_target_view(ctx.app(), doc) is None)):
+        updated = finish_geometry_checks(ctx, doc_id, doc, prepared, expected_size)
+        if updated is not None:
+            res["export_checks"] = updated
+    return effect.success(res)
+
+
 def ops(ctx) -> dict:
-    def crop(params):
-        x, y, w, h = _rect(params)
-        doc_id, doc = ctx.documents.resolve(params.get("document_id"))
-        if x < 0 or y < 0 or x + w > doc.width() or y + h > doc.height():
-            raise OpError(protocol.INVALID_PARAMS,
-                          f"crop rectangle {x},{y} {w}x{h} must lie inside the "
-                          f"{doc.width()}x{doc.height()} canvas")
-        checks = params.get("recolor_checks")
-        if checks is not None:
-            prepared = prepare_geometry_checks(doc_id, doc, checks, "crop", (x, y, w, h))
-        if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
-            res = write_result(ctx, doc_id, doc, 0, edited=False)
-            if checks is not None:
-                res["export_checks"] = checks
-            return res
-        before_history = native_history(ctx.app(), doc) if checks is not None else None
-        sync_active_view(ctx.app())
-        doc.crop(x, y, w, h)
-        if checks is not None:
-            doc.refreshProjection()
-        res = write_result(ctx, doc_id, doc, 1)
-        if checks is not None:
-            updated = finish_geometry_checks(ctx, doc_id, doc, prepared, (w, h), before_history, "Crop Image")
-            if updated is not None:
-                res["export_checks"] = updated
-        return res
+    def crop(params, *, deadline_mono=None):
+        with WriteEffect(None) as effect:
+            x, y, w, h = _rect(params)
+            doc_id, doc = ctx.documents.resolve(params.get("document_id"))
+            effect.document_id = doc_id
+            if x < 0 or y < 0 or x + w > doc.width() or y + h > doc.height():
+                raise OpError(protocol.INVALID_PARAMS,
+                              f"crop rectangle {x},{y} {w}x{h} must lie inside the "
+                              f"{doc.width()}x{doc.height()} canvas")
+            checks = params.get("recolor_checks")
+            prepared = prepare_geometry_checks(doc_id, doc, checks, "crop", (x, y, w, h)) if checks is not None else None
+            if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
+                res = write_result(ctx, doc_id, doc, 0, edited=False)
+                if checks is not None:
+                    res["export_checks"] = checks
+                return res
+            return _geometry_write(ctx, doc_id, doc, effect, "Crop Image", (w, h),
+                                   lambda: doc.crop(x, y, w, h), deadline_mono, checks, prepared)
 
-    def resize_canvas(params):
-        x, y, w, h = _rect(params)
-        _target_size(w, h)
-        doc_id, doc = ctx.documents.resolve(params.get("document_id"))
-        checks = params.get("recolor_checks")
-        if checks is not None:
-            prepared = prepare_geometry_checks(doc_id, doc, checks, "resize_canvas", (x, y, w, h))
-        if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
-            # KisImage::resizeImageImpl returns early without pushing undo when the rect is unchanged
-            res = write_result(ctx, doc_id, doc, 0, edited=False, note=f"canvas already {w}x{h}; nothing changed")
-            if checks is not None:
-                res["export_checks"] = checks
-            return res
-        before_history = native_history(ctx.app(), doc) if checks is not None else None
-        sync_active_view(ctx.app())
-        doc.resizeImage(x, y, w, h)
-        if checks is not None:
-            doc.refreshProjection()
-        res = write_result(ctx, doc_id, doc, 1)
-        if checks is not None:
-            updated = finish_geometry_checks(ctx, doc_id, doc, prepared, (w, h), before_history, "Resize Image")
-            if updated is not None:
-                res["export_checks"] = updated
-        return res
+    def resize_canvas(params, *, deadline_mono=None):
+        with WriteEffect(None) as effect:
+            x, y, w, h = _rect(params)
+            _target_size(w, h)
+            doc_id, doc = ctx.documents.resolve(params.get("document_id"))
+            effect.document_id = doc_id
+            checks = params.get("recolor_checks")
+            prepared = (prepare_geometry_checks(doc_id, doc, checks, "resize_canvas", (x, y, w, h))
+                        if checks is not None else None)
+            if (x, y, w, h) == (0, 0, doc.width(), doc.height()):
+                # KisImage::resizeImageImpl returns early without pushing undo when the rect is unchanged
+                res = write_result(ctx, doc_id, doc, 0, edited=False, note=f"canvas already {w}x{h}; nothing changed")
+                if checks is not None:
+                    res["export_checks"] = checks
+                return res
+            return _geometry_write(ctx, doc_id, doc, effect, "Resize Image", (w, h),
+                                   lambda: doc.resizeImage(x, y, w, h), deadline_mono, checks, prepared)
 
-    def scale(params):
+    def scale(params, *, deadline_mono=None):
         w, h = _int(params, "width", 1), _int(params, "height", 1)
         _target_size(w, h)
         strategy = params.get("strategy", "Bicubic")
@@ -127,11 +150,12 @@ def ops(ctx) -> dict:
         if (w, h) == (doc.width(), doc.height()):
             return write_result(ctx, doc_id, doc, 0, edited=False, note=f"image already {w}x{h}; nothing changed")
         xres, yres = doc.xRes(), doc.yRes()
-        sync_active_view(ctx.app())
-        doc.scaleImage(w, h, math.floor(xres + 0.5), math.floor(yres + 0.5), strategy)
-        return write_result(ctx, doc_id, doc, 1)
+        with WriteEffect(doc_id) as effect:
+            return _geometry_write(ctx, doc_id, doc, effect, "Scale Image", (w, h),
+                                   lambda: doc.scaleImage(w, h, math.floor(xres + 0.5), math.floor(yres + 0.5),
+                                                          strategy), deadline_mono)
 
-    def rotate(params):
+    def rotate(params, *, deadline_mono=None):
         degrees = params.get("degrees")
         if (isinstance(degrees, bool) or not isinstance(degrees, (int, float))
                 or not math.isfinite(degrees) or not 0 < abs(degrees) <= 360):
@@ -145,10 +169,12 @@ def ops(ctx) -> dict:
         h = math.ceil(doc.width() * s + doc.height() * c - 1e-9) + 2
         _target_size(w, h)
         sync_active_view(ctx.app())
+        with WriteEffect(doc_id):
+            check_deadline(deadline_mono, doc_id, 0)
         doc.rotateImage(angle)
         return write_result(ctx, doc_id, doc, 1)
 
-    def mirror(params):
+    def mirror(params, *, deadline_mono=None):
         axis = params.get("axis")
         action = MIRROR_ACTIONS.get(axis) if isinstance(axis, str) else None
         if action is None:
@@ -162,8 +188,16 @@ def ops(ctx) -> dict:
                 raise OpError(protocol.INVALID_PARAMS, "mirror needs a selection with default 0 or 255 and at most 64 Mi pixels")
         with document_in_front(app, doc, ctx.process_events, sync_current=True):
             view = active_target_view(app, doc)
-            if view is None or app.action(action) is None:
-                raise OpError(protocol.OPERATION_FAILED, f"document {doc_id}: Krita action {action} is unavailable")
+
+            def require_action():
+                native_action = app.action(action)
+                if view is None or native_action is None or not native_action.isEnabled():
+                    raise OpError(protocol.OPERATION_FAILED, f"document {doc_id}: Krita action {action} is unavailable")
+                return native_action
+
+            # Even clearing and restoring a selection destroys native redo.
+            with WriteEffect(doc_id):
+                require_action()
 
             def mirror_target():
                 ctx.process_events()
@@ -171,9 +205,12 @@ def ops(ctx) -> dict:
                     raise OpError(protocol.OPERATION_FAILED,
                                   f"document {doc_id}: the target view changed before mirror; observe the fixed target")
                 before = native_history(app, doc)
-                native_action = app.action(action)
-                if native_action is None or not native_action.isEnabled():
-                    raise OpError(protocol.OPERATION_FAILED, f"document {doc_id}: Krita action {action} is unavailable")
+                native_action = require_action()
+                if selection is None:
+                    with WriteEffect(doc_id):
+                        check_deadline(deadline_mono, doc_id, 0)
+                else:
+                    check_deadline(deadline_mono, doc_id, 1)
                 try:
                     native_action.trigger()
                 except Exception as error:
@@ -183,7 +220,13 @@ def ops(ctx) -> dict:
                         raise OpError(protocol.OPERATION_FAILED, f"Krita failed to mirror the document: {error}") from error
                     raise
 
-            if selection is None:
+            try:
+                if selection is not None:
+                    saved = selection.duplicate()
+                    flipped = _mirrored_selection(doc, axis, selection, saved, default)
+                    with WriteEffect(doc_id):
+                        check_deadline(deadline_mono, doc_id, 0)
+                    return edit_without_selection(ctx, doc_id, doc, saved, flipped, mirror_target)
                 try:
                     mirror_target()
                     return write_result(ctx, doc_id, doc, 1)
@@ -191,9 +234,8 @@ def ops(ctx) -> dict:
                     raise
                 except Exception as error:
                     raise unknown_mirror(doc_id, error) from error
-            saved = selection.duplicate()
-            flipped = _mirrored_selection(doc, axis, selection, saved, default)
-            return edit_without_selection(ctx, doc_id, doc, saved, flipped, mirror_target)
+            finally:
+                flush_layer_updates(app, doc, view)
 
     def unknown_mirror(doc_id, error):
         ctx.documents.history.for_document(doc_id).mark_unknown()

@@ -1,5 +1,6 @@
 """Windows Krita integration tests. See tests/README.md for the host contract."""
 import argparse
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 from math import isfinite
@@ -15,7 +16,8 @@ from .stress import stress, _verify_png
 # Sample a broad blue band in the art and gold foliage in the photograph.
 COLORS = {"anime": "#0099FF", "layers": "#0099FF", "large": "#0099FF",
           "portrait": "#0077FF", "impasto": "#0088FF", "photo": "#FFAA00"}
-SCENES = ("smoke", "narrow", "anime", "portrait", "impasto", "photo", "soft", "layers", "complex", "large")
+CLOSE_SCENES = ("flip-close", "edit-close")
+SCENES = ("smoke", "narrow", "anime", "portrait", "impasto", "photo", "soft", "layers", "complex", "large", *CLOSE_SCENES)
 
 
 def inputs(cases):
@@ -101,6 +103,69 @@ def sample_layers(client, start):
     return ms
 
 
+@contextmanager
+def _close_fixture(client, fixture):
+    start = client.new(fixture, 256)
+    try:
+        selected = fixture == "soft"
+        require(bool(start["selection_sha"]) == selected, "Unexpected selection state")
+        yield selected
+    finally:
+        # No inspection or delay here. The close acknowledgement comes
+        # after the native timer has had a chance to run.
+        client.close()
+
+
+def flip_close(client):
+    """Close on the first probe turn after the flip, before Krita's layer timer fires."""
+    checks = []
+    for fixture in ("soft", "smoke"):
+        for axis in ("horizontal", "vertical"):
+            with _close_fixture(client, fixture) as selected:
+                result, ms = client.call("geometry", "+orient", "--flip", axis)
+            require(result["undo_steps"] == (3 if selected else 1), "Unexpected flip history")
+            checks.append(dict(axis=axis, selection=selected, edit_ms=ms))
+    record = dict(case="flip-close", checks=checks)
+    client.record(record)
+    return record
+
+
+def edit_close(client):
+    """Exercise direct geometry edits and single- or multi-step history immediately before close."""
+    edits = {
+        "crop": (("+crop", "--x", "5", "--y", "6", "--width", "120", "--height", "135"), (120, 135)),
+        "rotate": (("+orient", "--degrees", "90"), (135, 120)),
+        "scale": (("+scale", "--width", "128", "--height", "96"), (128, 96)),
+        "flip": (("+orient", "--flip", "horizontal"), (256, 256)),
+    }
+    cases = (("crop", None), ("rotate", None), ("scale", None),
+             ("crop", "undo"), ("crop", "redo"), ("flip", "undo"), ("flip", "redo"))
+    checks = []
+    for fixture in ("soft", "smoke"):
+        for edit, history in cases:
+            args, size = edits[edit]
+            print(f"Closing after {fixture} {edit} {history or 'edit'}", flush=True)
+            with _close_fixture(client, fixture) as selected:
+                steps = 3 if selected and edit == "flip" else 1
+                if edit == "rotate":
+                    # A square fixture would conceal a skipped quarter turn.
+                    client.call("geometry", *edits["crop"][0])
+                result, ms = client.call("geometry", *args)
+                if history == "redo":
+                    undo, _ = client.call("undo", "+undo", "--steps", str(steps))
+                    require(undo["performed"] == steps, "Incomplete undo before redo")
+                if history:
+                    status, ms = client.call("undo", "+" + history, "--steps", str(steps))
+            require(result["undo_steps"] == steps, f"Unexpected {edit} history")
+            require((result["width"], result["height"]) == size, f"Unexpected {edit} dimensions")
+            if history:
+                require(status["performed"] == steps, f"Incomplete {history} after {edit}")
+            checks.append(dict(edit=edit, history=history, steps=steps, selection=selected, command_ms=ms))
+    record = dict(case="edit-close", checks=checks)
+    client.record(record)
+    return record
+
+
 def scene(client, case):
     size = 8192 if case == "large" else 256 if case in ("smoke", "narrow") else 4096
     start = client.new(case, size)
@@ -162,11 +227,15 @@ def main(argv=None):
     with portable_krita(args.portable, run, Path(__file__).with_name("probe.py")) as host:
         try:
             summary["fixtures"] = stage_fixtures(args.fixtures, run, names)
-            client = Client(host, cold=True)
+            client = Client(host, cold=cases[0] not in CLOSE_SCENES)
             summary["pid"] = host.pid
             for case in cases:
                 print(f"Running {case}", flush=True)
-                if case == "stress":
+                if case in CLOSE_SCENES:
+                    # A separate CLI process can take longer to exit than the timer interval.
+                    client.cold = False
+                    summary["scenes"].append(flip_close(client) if case == "flip-close" else edit_close(client))
+                elif case == "stress":
                     client.cold = False
                     summary["stress"] = stress(client, args.cycles, args.size)
                     summary["stress"]["private_bytes"]["after_close"] = client.memory()

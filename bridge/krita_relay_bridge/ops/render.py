@@ -14,14 +14,12 @@ from .. import protocol
 from ..dispatch import OpError
 from ..qt_compat import QColor, QImage, KEEP_ASPECT_RATIO, QSize, SMOOTH_TRANSFORMATION
 from .common import find_node, node_uuid, require_cache_output_path, scratch_document, write_private_bytes
-from .pixels import BYTES_PER_CHANNEL, MAX_PIXEL_BYTES, MAX_PIXELS, SRGB_PROFILE
+from .pixels import MAX_PIXEL_BYTES, MAX_PIXELS, PIXEL_MASKS, SRGB_PROFILE, native_pixel_size
 from .selection import nonempty_selection
 
 
 MAX_RENDER_PIXELS = 4096 * 4096  # per-render QImage cap (~64 MiB as ARGB32)
 STRIP_ROWS = 256
-PIXEL_MASKS = ("transparencymask", "filtermask", "selectionmask")
-MODEL_CHANNELS = {"RGBA": 4, "XYZA": 4, "LABA": 4, "YCbCrA": 4, "CMYKA": 5, "GRAYA": 2, "ALPHA": 1}
 BACKDROPS = ("transparent", "checker", "black", "white")
 RED_OVERLAY = [((level * 96 // 255) << 24) | 0x00FF0000 for level in range(256)]
 
@@ -94,13 +92,6 @@ def _read_image(data, width, height, channels, image_format):
     if len(data) != width * height * channels:
         raise OpError(protocol.OPERATION_FAILED, f"Krita returned an incomplete {width}x{height} preview buffer")
     return QImage(data, width, height, width * channels, image_format).copy()
-
-
-def _native_pixel_size(model, depth):
-    try:
-        return MODEL_CHANNELS[model] * BYTES_PER_CHANNEL[depth]
-    except KeyError:
-        raise OpError(protocol.UNSUPPORTED_OPERATION, f"preview does not support native {model}/{depth} pixels") from None
 
 
 def _layer_projection(app, node, color, pixel_bytes, x, y, width, height):
@@ -276,11 +267,11 @@ def _render_tile(ctx, doc, node, selection, bounds, max_size, grid, backdrop, *,
         if is_full:
             _check_preview_scale(w, h, *target)
         if node is None:
-            pixel_bytes = _native_pixel_size(doc.colorModel(), doc.colorDepth())
+            pixel_bytes = native_pixel_size(doc.colorModel(), doc.colorDepth())
             project = doc.projection
         else:
             color = None if node.type() in PIXEL_MASKS else (node.colorModel(), node.colorDepth(), node.colorProfile())
-            pixel_bytes = 1 if color is None else _native_pixel_size(*color[:2])
+            pixel_bytes = 1 if color is None else native_pixel_size(*color[:2])
             app = ctx.app()
 
             def project(*roi):

@@ -7,7 +7,7 @@ from PyQt5.QtGui import QImage
 
 from krita_relay_bridge import protocol
 from krita_relay_bridge.dispatch import OpError
-from .fakes import FakeDocument, FakeInfoObject, make_ops, single_document, write_valid_image
+from .fakes import FakeDocument, FakeInfoObject, FakeSelection, make_ops, single_document, write_valid_image
 
 
 def open_app(opened):
@@ -519,3 +519,539 @@ def test_export_requires_png_or_jpeg(export_op, tmp_path):
     with pytest.raises(OpError) as error:
         export_op({"path": str(path)})
     assert error.value.code == protocol.INVALID_PARAMS and not path.exists()
+
+
+def _write_kra_zip(path, *, mimetype=b"application/x-krita", include_mimetype=True,
+                   include_maindoc=True, corrupt_crc=False):
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as zf:
+        if include_mimetype:
+            zf.writestr("mimetype", mimetype)
+        if include_maindoc:
+            zf.writestr("maindoc.xml", "<DOC/>")
+    if corrupt_crc:
+        data = bytearray(Path(path).read_bytes())
+        xml_pos = data.find(b"<DOC/>")
+        assert xml_pos >= 0
+        data[xml_pos] ^= 0xFF
+        Path(path).write_bytes(bytes(data))
+    return Path(path).read_bytes()
+
+
+def _make_kra_doc(name="art.kra", *, width=4, height=4, depth="U8", filter_name="hsvadjustment", uuid_suffix="1"):
+    from .fakes import FakeNode
+
+    raw = bytes((10, 20, 30, 255)) * (width * height) * (1 if depth == "U8" else 2)
+    color = ("RGBA", depth, "sRGB-elle-V2-srgbtrc.icc")
+    fmask = FakeNode("Filter", node_type="filtermask", uuid=f"00000000-0000-0000-0000-0000000000f{uuid_suffix}",
+                     bounds=(0, 0, width, height), color=color)
+    fmask.filter = lambda: SimpleNamespace(name=lambda: filter_name)
+    tmask = FakeNode("Mask", node_type="transparencymask", uuid=f"00000000-0000-0000-0000-0000000000a{uuid_suffix}",
+                     bounds=(0, 0, width, height), color=color)
+    for mask in (tmask, fmask):
+        mask.setSelection(FakeSelection(0, 0, width, height))
+    layer = FakeNode("Layer", uuid=f"00000000-0000-0000-0000-0000000000b{uuid_suffix}",
+                     children=(tmask, fmask), bounds=(0, 0, width, height), color=color, pixels=raw)
+    doc = FakeDocument(name, width=width, height=height, layers=[layer], active_node=layer, color=color)
+    doc.setFileName(name)
+    doc.rootNode().pixels = raw
+    doc.batchmode = lambda: doc._batch
+    doc.setBatchmode = lambda value: setattr(doc, "_batch", value)
+    return doc
+
+
+def _kra_app(doc, reopened):
+    app = single_document(doc)
+    app._batch = False
+    app.batchmode = lambda: app._batch
+    app.setBatchmode = lambda value: setattr(app, "_batch", value)
+    seen = []
+
+    def open_doc(path):
+        assert app._batch is True
+        seen.append(path)
+        return reopened
+
+    app.openDocument = open_doc
+    app._seen = seen
+    return app
+
+
+def test_save_copy_stages_verifies_reopen_without_uuid_match_and_preserves_source(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
+    doc = _make_kra_doc(str(tmp_path / "source.kra"), uuid_suffix="1")
+    reopened = _make_kra_doc("reopened.kra", uuid_suffix="2")
+    app = _kra_app(doc, reopened)
+    staged_paths = []
+    written = []
+
+    def export(path, info):
+        assert doc._batch is True
+        assert Path(path).suffix == ".kra" and Path(path).parent == tmp_path and Path(path) != dest
+        staged_paths.append(path)
+        written.append(_write_kra_zip(path))
+        return True
+
+    doc.exportImage = export
+    dest = tmp_path / "副本-テスト.kra"
+    result = make_ops(app)["doc.save_copy"]({"path": str(dest)})
+
+    assert result["format"] == "kra" and result["verified"] == "reopen"
+    assert result["bytes"] == len(written[0]) and result["layers_verified"] == 3
+    assert result["undo_steps"] == 0 and result["undo_command"] is None
+    assert result.confirmed_undo_steps == 0 and result.undo_steps_unknown is False
+    assert dest.read_bytes() == written[0]
+    assert not doc._batch and not app._batch
+    assert not doc.closed and doc.fileName() == str(tmp_path / "source.kra")
+    assert reopened.closed
+    assert app._seen == staged_paths
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+@pytest.mark.parametrize("failure", ["restore_batch", "clear_modified", "close_false", "close_raises", "original"])
+def test_save_copy_owns_and_closes_only_its_verification_document(tmp_path, monkeypatch, failure):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
+    doc = _make_kra_doc()
+    doc.setModified(True)
+    doc.exportImage = lambda path, info: bool(_write_kra_zip(path))
+    reopened = _make_kra_doc()
+    app = _kra_app(doc, doc if failure == "original" else reopened)
+    calls = []
+
+    def restore(value):
+        app._batch = value
+        if not value and failure == "restore_batch":
+            raise RuntimeError("cannot restore batch mode")
+
+    def clear_modified(value):
+        if failure == "clear_modified":
+            raise RuntimeError("cannot reset dirty flag")
+
+    def close():
+        calls.append("close")
+        if failure == "close_raises":
+            raise RuntimeError("close failed")
+        if failure == "close_false":
+            return False
+        return FakeDocument.close(reopened)
+
+    app.setBatchmode = restore
+    reopened.setModified = clear_modified
+    reopened.close = close
+    with pytest.raises(OpError) as err:
+        make_ops(app)["doc.save_copy"]({"path": str(tmp_path / "copy.kra")})
+    assert err.value.code == protocol.OPERATION_FAILED
+    assert err.value.details["outcome"] == "not_applied"
+    if failure.startswith("close_"):
+        assert err.value.details["phase"] == "close_save_copy"
+    assert calls == ([] if failure == "original" else ["close"])
+    assert reopened.closed == (failure in {"restore_batch", "clear_modified"})
+    assert not doc.closed and doc.modified() and not app._batch
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("retry", ["success", "refused", "renamed"])
+def test_save_copy_retries_close_only_for_the_same_staged_document(tmp_path, monkeypatch, retry):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
+    doc, reopened = _make_kra_doc(), _make_kra_doc()
+    doc.exportImage = lambda path, info: bool(_write_kra_zip(path))
+    app = _kra_app(doc, reopened)
+    calls = []
+
+    def close():
+        calls.append("close")
+        if len(calls) == 1:
+            app.docs.append(reopened)
+            reopened.setFileName("other.kra" if retry == "renamed" else app._seen[0])
+            return False
+        return retry == "success" and FakeDocument.close(reopened)
+
+    reopened.close = close
+    save = make_ops(app)["doc.save_copy"]
+    dest = tmp_path / "copy.kra"
+    if retry == "success":
+        assert save({"path": str(dest)})["verified"] == "reopen"
+        assert reopened.closed and dest.is_file()
+    else:
+        with pytest.raises(OpError) as err:
+            save({"path": str(dest)})
+        assert err.value.details["phase"] == "close_save_copy"
+        assert not dest.exists()
+    assert len(calls) == (1 if retry == "renamed" else 2)
+    assert not doc.closed
+
+
+def test_save_copy_preserves_relative_file_layer_after_publication(tmp_path, monkeypatch):
+    import os
+    import zipfile
+
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
+    doc = _make_kra_doc(str(tmp_path / "original.kra"))
+    dest = tmp_path / "copies" / "project.kra"
+    dest.parent.mkdir()
+    linked = tmp_path / "blue.png"
+    linked.write_bytes(b"blue")
+
+    def export(path, info):
+        # Krita stores file-layer paths relative to the exported project.
+        _write_kra_zip(path)
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.writestr("link", os.path.relpath(linked, Path(path).parent))
+        return True
+
+    doc.exportImage = export
+    make_ops(_kra_app(doc, _make_kra_doc()))["doc.save_copy"]({"path": str(dest)})
+    with zipfile.ZipFile(dest) as archive:
+        assert (dest.parent / archive.read("link").decode()).resolve() == linked.resolve()
+    assert list(dest.parent.iterdir()) == [dest]
+
+
+@pytest.mark.parametrize("kind", [
+    "non_kra", "dot_kra", "dotdot_kra", "trailing_slash", "missing_parent",
+    "existing_file", "existing_dir", "same_path", "same_path_case", "overwrite",
+])
+def test_save_copy_validation_rejects_before_export(tmp_path, monkeypatch, kind):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
+    source = tmp_path / "source.kra"
+    doc = _make_kra_doc(str(source))
+    doc.exportImage = lambda *args: pytest.fail("unexpected export")
+    app = _kra_app(doc, None)
+    params = {}
+    if kind == "non_kra":
+        target = str(tmp_path / "copy.png")
+    elif kind == "dot_kra":
+        target = str(tmp_path / ".kra")
+    elif kind == "dotdot_kra":
+        target = str(tmp_path / "..kra")
+    elif kind == "trailing_slash":
+        target = str(tmp_path) + "/out.kra/"
+    elif kind == "missing_parent":
+        target = str(tmp_path / "missing" / "copy.kra")
+    elif kind == "existing_file":
+        existing = tmp_path / "exists.kra"
+        existing.write_bytes(b"keep")
+        target = str(existing)
+    elif kind == "existing_dir":
+        existing_dir = tmp_path / "dir.kra"
+        existing_dir.mkdir()
+        target = str(existing_dir)
+    elif kind == "same_path":
+        target = str(source)
+    elif kind == "same_path_case":
+        if sys.platform != "win32":
+            pytest.skip("case-insensitive filesystem check is Windows-specific")
+        target = str(source).upper()
+    else:
+        target = str(tmp_path / "copy.kra")
+        params["overwrite"] = True
+    params["path"] = target
+    with pytest.raises(OpError) as err:
+        make_ops(app)["doc.save_copy"](params)
+    assert err.value.code == protocol.INVALID_PARAMS
+    assert err.value.details["outcome"] == "not_applied"
+    if kind == "existing_file":
+        assert Path(target).read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("failure", [
+    "bad_zip", "missing_mimetype", "wrong_mimetype", "missing_maindoc", "corrupt_crc",
+    "reopen_none", "wrong_size", "wrong_depth", "wrong_profile", "wrong_tree", "wrong_filter", "wrong_projection",
+])
+def test_save_copy_rejects_corrupt_or_mismatched_archive(tmp_path, monkeypatch, failure):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
+    doc = _make_kra_doc(str(tmp_path / "source.kra"))
+    reopened = _make_kra_doc("reopened.kra", uuid_suffix="2")
+    if failure == "reopen_none":
+        reopened = None
+    elif failure == "wrong_size":
+        reopened._w = 5
+    elif failure == "wrong_depth":
+        reopened._color = ("RGBA", "U16", "sRGB-elle-V2-srgbtrc.icc")
+    elif failure == "wrong_profile":
+        reopened._color = ("RGBA", "U8", "sRGB-elle-V2-g10.icc")
+    elif failure == "wrong_tree":
+        reopened.rootNode().childNodes()[0]._name = "Renamed"
+    elif failure == "wrong_filter":
+        reopened.rootNode().childNodes()[0].childNodes()[1].filter = lambda: SimpleNamespace(name=lambda: "desaturate")
+    elif failure == "wrong_projection":
+        reopened.rootNode().pixels = bytes((99, 20, 30, 255)) * 16
+
+    def export(path, info):
+        if failure == "bad_zip":
+            Path(path).write_bytes(b"not a zip")
+        elif failure == "missing_mimetype":
+            _write_kra_zip(path, include_mimetype=False)
+        elif failure == "wrong_mimetype":
+            _write_kra_zip(path, mimetype=b"application/zip")
+        elif failure == "missing_maindoc":
+            _write_kra_zip(path, include_maindoc=False)
+        elif failure == "corrupt_crc":
+            _write_kra_zip(path, corrupt_crc=True)
+        else:
+            _write_kra_zip(path)
+        return True
+
+    doc.exportImage = export
+    app = _kra_app(doc, reopened)
+    dest = tmp_path / "copy.kra"
+    with pytest.raises(OpError) as err:
+        make_ops(app)["doc.save_copy"]({"path": str(dest)})
+    assert err.value.code == protocol.OPERATION_FAILED
+    assert err.value.details["outcome"] == "not_applied"
+    assert err.value.details["phase"] == "verify_save_copy"
+    assert not dest.exists() and list(tmp_path.iterdir()) == []
+    assert not doc.closed and not doc._batch and not app._batch
+    if failure in {"bad_zip", "missing_mimetype", "wrong_mimetype", "missing_maindoc", "corrupt_crc"}:
+        assert not reopened.closed
+    elif reopened is not None:
+        assert reopened.closed
+
+
+@pytest.mark.parametrize("damage", [
+    "hidden", "off_canvas", "masked", "transparency", "mask_default", "off_canvas_mask", "filter", "short_pixels",
+])
+def test_save_copy_rejects_damaged_pixels_even_with_identical_composite(tmp_path, monkeypatch, damage):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
+    doc, reopened = _make_kra_doc(), _make_kra_doc()
+    for d in (doc, reopened):
+        d.rootNode().pixels = bytes(64)
+        layer = d.activeNode()
+        layer.setVisible(damage == "masked")
+        if damage == "off_canvas":
+            layer._bounds = (-4, -4, 4, 4)
+        if damage == "masked":
+            layer.childNodes()[0].setSelection(FakeSelection())
+            # A mask can shrink the projected bounds without erasing native paint.
+            layer.bounds = FakeSelection
+        if damage == "off_canvas_mask":
+            layer.childNodes()[0].setSelection(FakeSelection(-1, 0, 5, 4))
+    copy = reopened.activeNode()
+    mask, flt = copy.childNodes()
+    if damage == "mask_default":
+        mask.selection().default_pixel = 255
+    elif damage in {"transparency", "off_canvas_mask", "filter"}:
+        selection = (flt if damage == "filter" else mask).selection()
+        selection.mask = b"\x00" + b"\xff" * (selection.width() * selection.height() - 1)
+    elif damage == "short_pixels":
+        for d in (doc, reopened):
+            d.activeNode().pixelData = lambda *args: b"\x00"
+        doc.exportImage = lambda *args: pytest.fail("cannot verify incomplete native pixels")
+    else:
+        copy.pixels = bytes(64)
+    if damage != "short_pixels":
+        doc.exportImage = lambda path, info: bool(_write_kra_zip(path))
+    with pytest.raises(OpError) as err:
+        make_ops(_kra_app(doc, reopened))["doc.save_copy"]({"path": str(tmp_path / "copy.kra")})
+    assert err.value.code == protocol.OPERATION_FAILED
+    assert err.value.details["outcome"] == "not_applied"
+    assert reopened.closed == (damage != "short_pixels")
+    assert not doc.closed and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("change", ["move_selection", "change_selection", "swap_layers"])
+def test_save_copy_normalizes_only_the_position_of_the_global_selection(tmp_path, monkeypatch, change):
+    from .fakes import FakeNode
+
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
+    doc, reopened = _make_kra_doc(), _make_kra_doc()
+    for d in (doc, reopened):
+        selection = FakeNode("Selection", "selectionmask", bounds=(0, 0, 4, 4))
+        selection.setSelection(FakeSelection(0, 0, 4, 4))
+        selection.pixelData = selection.selection().pixelData
+        hidden = FakeNode("Hidden", bounds=(0, 0, 4, 4), pixels=b"\xff" * 64)
+        hidden.setVisible(False)
+        nodes = d.rootNode()._children
+        if d is doc:
+            nodes.extend([selection, hidden])
+        else:
+            nodes.append(hidden)
+            if change == "swap_layers":
+                nodes.reverse()
+            if change == "change_selection":
+                selection.selection().mask = bytes(16)
+            nodes.append(selection)
+    doc.exportImage = lambda path, info: bool(_write_kra_zip(path))
+    save = make_ops(_kra_app(doc, reopened))["doc.save_copy"]
+    dest = tmp_path / "copy.kra"
+    if change == "move_selection":
+        assert save({"path": str(dest)})["layers_verified"] == 5 and dest.is_file()
+    else:
+        with pytest.raises(OpError) as err:
+            save({"path": str(dest)})
+        assert err.value.details["phase"] == "verify_save_copy" and not dest.exists()
+    assert reopened.closed
+
+
+@pytest.mark.parametrize("expire", [False, True])
+def test_save_copy_checks_native_pixels_in_bounded_chunks_with_deadline(tmp_path, monkeypatch, expire):
+    from krita_relay_bridge.ops import files
+
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
+    monkeypatch.setattr(files, "_PIXEL_CHUNK", 16)
+    doc, reopened = _make_kra_doc(depth="U16"), _make_kra_doc(depth="U16")
+    read = doc.activeNode().pixelData
+    reads = []
+    monkeypatch.setattr(protocol, "monotonic", lambda: 2 if expire and reads else 0)
+
+    def bounded(x, y, w, h):
+        assert w * h * 8 <= 16
+        reads.append((x, y, w, h))
+        return read(x, y, w, h)
+
+    doc.activeNode().pixelData = bounded
+    doc.exportImage = lambda path, info: bool(_write_kra_zip(path))
+    save = make_ops(_kra_app(doc, reopened))["doc.save_copy"]
+    dest = tmp_path / "bounded.kra"
+    if expire:
+        with pytest.raises(OpError) as err:
+            save({"path": str(dest)}, deadline_mono=1)
+        assert err.value.code == protocol.TIMEOUT and err.value.details["outcome"] == "not_applied"
+        assert len(reads) == 1 and not list(tmp_path.iterdir())
+    else:
+        assert save({"path": str(dest)}, deadline_mono=1)["color_depth"] == "U16"
+        assert sum(w * h for x, y, w, h in reads) == 16
+
+
+def test_save_copy_refreshes_projection_once_and_guards_source_path_race_and_deadline(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
+    doc = _make_kra_doc(str(tmp_path / "source.kra"))
+    reopened = _make_kra_doc("reopened.kra", uuid_suffix="2")
+    good_pixels = reopened.rootNode().pixels
+    reopened.rootNode().pixels = bytes((1, 2, 3, 255)) * 16
+    refreshed = [False]
+    reopened.refreshProjection = lambda: (setattr(reopened.rootNode(), "pixels", good_pixels), refreshed.__setitem__(0, True))
+    doc.exportImage = lambda path, info: (_write_kra_zip(path), True)[1]
+    app = _kra_app(doc, reopened)
+    dest = tmp_path / "refreshed.kra"
+    assert make_ops(app)["doc.save_copy"]({"path": str(dest)})["verified"] == "reopen"
+    assert refreshed[0] is True and reopened.closed
+
+    # Source fileName mutated by exportImage stops before publish.
+    mutated = tmp_path / "mutated.kra"
+    doc2 = _make_kra_doc(str(tmp_path / "orig.kra"))
+    doc2.exportImage = lambda path, info: (doc2.setFileName(path), _write_kra_zip(path), True)[2]
+    with pytest.raises(OpError) as err:
+        make_ops(_kra_app(doc2, _make_kra_doc()))["doc.save_copy"]({"path": str(mutated)})
+    assert err.value.details["outcome"] == "not_applied" and not mutated.exists()
+    assert doc2.fileName() == str(tmp_path / "orig.kra")
+
+    # Racing file created right before publish leaves existing content intact.
+    raced = tmp_path / "raced.kra"
+    doc3 = _make_kra_doc(str(tmp_path / "orig3.kra"))
+    doc3.exportImage = lambda path, info: (raced.write_bytes(b"winner"), _write_kra_zip(path), True)[2]
+    with pytest.raises(OpError) as err:
+        make_ops(_kra_app(doc3, _make_kra_doc()))["doc.save_copy"]({"path": str(raced)})
+    assert err.value.details["phase"] == "publish_save_copy"
+    assert err.value.details["outcome"] == "not_applied"
+    assert raced.read_bytes() == b"winner"
+
+    # Expired deadline stops before native write.
+    now = 10
+    monkeypatch.setattr(protocol, "monotonic", lambda: now)
+    expired = tmp_path / "expired.kra"
+    doc4 = _make_kra_doc(str(tmp_path / "orig4.kra"))
+    doc4.exportImage = lambda *args: pytest.fail("expired export must not run")
+    with pytest.raises(OpError) as err:
+        make_ops(_kra_app(doc4, None))["doc.save_copy"]({"path": str(expired)}, deadline_mono=5)
+    assert err.value.code == protocol.TIMEOUT and err.value.details["outcome"] == "not_applied"
+
+
+@pytest.mark.parametrize("failure", ["changed_name", "cleared_modified", "raised", "restore_refused", "new_edit"])
+def test_save_copy_recovers_source_on_exporter_failure(tmp_path, monkeypatch, failure):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(InfoObject=FakeInfoObject))
+    doc = _make_kra_doc("")
+    doc.setModified(failure != "new_edit")
+    dest = tmp_path / "copy.kra"
+
+    def export(path, info):
+        _write_kra_zip(path)
+        if failure == "new_edit":
+            doc.setModified(True)
+            return True
+        if failure != "cleared_modified":
+            doc.setFileName(path)
+        doc.setModified(False)
+        if failure == "raised":
+            raise RuntimeError("export interrupted")
+        if failure == "restore_refused":
+            doc.setFileName = lambda name: None
+        return True
+
+    doc.exportImage = export
+    with pytest.raises(OpError) as err:
+        make_ops(_kra_app(doc, _make_kra_doc()))["doc.save_copy"]({"path": str(dest)})
+    assert not dest.exists() and not doc.batchmode() and doc.modified()
+    details = err.value.details
+    if failure in ("restore_refused", "new_edit"):
+        assert details["outcome"] == "unknown" and details["phase"] == "restore_source"
+    else:
+        assert details["outcome"] == "not_applied"
+    if failure == "restore_refused":
+        assert Path(doc.fileName()).is_file()
+    else:
+        assert doc.fileName() == "" and not list(tmp_path.iterdir())
+
+
+def test_cli_save_copy_feature_gate_and_modal_busy_reason(tmp_path, monkeypatch, capsys):
+    import json
+    from krita_relay import app, kernel
+
+    monkeypatch.setenv("KRITA_RELAY_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("KRITA_RELAY_CACHE_DIR", str(tmp_path / "cache"))
+    calls = []
+
+    class OldBridge:
+        def __init__(self, *args, **kwargs):
+            self.last_write = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def handshake(self):
+            return {"protocol_version": 1, "plugin_version": "0.3.0", "features": ["fast_png_v1"]}
+
+        def call(self, op, params=None):
+            calls.append(op)
+            raise AssertionError(f"unexpected call {op}")
+
+    monkeypatch.setattr(kernel, "OpsClient", OldBridge)
+    dest = tmp_path / "copy.kra"
+    code = app.main(["file", "+save-copy", "--path", str(dest)])
+    reply = json.loads(capsys.readouterr().out)
+    assert code == 1 and reply["error"]["code"] == protocol.PROTOCOL_MISMATCH
+    assert reply["error"]["details"]["phase"] == "prepare_save_copy"
+    assert reply["error"]["details"]["outcome"] == "not_applied"
+    assert calls == []
+
+    steps = json.dumps([
+        {"domain": "canvas", "command": "+analyze"},
+        {"domain": "file", "command": "+save-copy", "params": {"path": str(dest)}},
+    ])
+    code = app.main(["batch", "--steps", steps])
+    reply = json.loads(capsys.readouterr().out)
+    assert code == 1 and reply["error"]["code"] == protocol.PROTOCOL_MISMATCH
+    assert reply["error"]["details"]["failed_step"] == 2
+    assert reply["error"]["details"]["completed"] == 0
+    assert reply["error"]["details"]["failed_effect"]["phase"] == "prepare_save_copy"
+    assert calls == []
+
+    class ModalBridge(OldBridge):
+        def handshake(self):
+            from krita_relay.contract.wire import protocol as cli_protocol
+
+            raise cli_protocol.OpError(
+                cli_protocol.BUSY, "modal open",
+                details={"outcome": "not_applied", "phase": "modal_guard", "reason": "modal_open"},
+            )
+
+    monkeypatch.setattr(kernel, "OpsClient", ModalBridge)
+    code = app.main(["file", "+save-copy", "--path", str(dest)])
+    reply = json.loads(capsys.readouterr().out)
+    assert code == 1 and reply["error"]["code"] == protocol.BUSY
+    assert reply["error"]["details"]["reason"] == "modal_open"
+    assert reply["error"]["details"]["phase"] == "prepare_save_copy"
+    assert calls == []

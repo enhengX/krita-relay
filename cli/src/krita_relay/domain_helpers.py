@@ -5,7 +5,8 @@ import re
 
 from krita_relay.contract.wire import protocol
 
-GUARDED_COMMANDS = ("+recolor", "+replace-color")
+RECOLOR_COMMANDS = ("+recolor", "+replace-color")
+GUARDED_COMMANDS = RECOLOR_COMMANDS + ("+enhance", "+keep-color", "+remove-background", "+line-art")
 _LAYER_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
 
 

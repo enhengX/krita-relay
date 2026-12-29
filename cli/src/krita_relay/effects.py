@@ -4,7 +4,7 @@ from hashlib import sha256
 import numpy as np
 
 from .contract.wire import protocol
-from .domain_helpers import (GUARDED_COMMANDS, check_rgba_format, create_paint_layer, find_node, read_pixels,
+from .domain_helpers import (RECOLOR_COMMANDS, check_rgba_format, create_paint_layer, find_node, read_pixels,
                              resolve_ref_rect_from_info)
 from .imaging import adjust, colors, coords, extract, pixels
 from .imaging.patch import build_patch
@@ -17,11 +17,11 @@ def _patch_protocol_error(message, *, code=protocol.PROTOCOL_MISMATCH, document_
     return protocol.OpError(code, message, details=details)
 
 
-def _require_patch_support(bridge, *, with_export_check=False) -> None:
+def _require_patch_support(bridge, *, recolor, with_export_check=False) -> None:
     features = bridge.handshake().get("features")
-    required = ("source_guard_v1", "local_recolor_v2")
+    required = ("source_guard_v1", "local_recolor_v2") if recolor else ("source_guard_v1",)
     if not isinstance(features, list) or any(feature not in features for feature in required):
-        raise _patch_protocol_error("Update the KritaRelay Bridge and restart Krita before recoloring.")
+        raise _patch_protocol_error("Update the KritaRelay Bridge and restart Krita before editing this layer.")
     if with_export_check and "recolor_export_v1" not in features:
         raise _patch_protocol_error("Update the KritaRelay Bridge and restart Krita before recoloring and exporting.")
 
@@ -47,7 +47,7 @@ def _clip(bounds, region):
     return [left, top, min(x + w, rx + rw) - left, min(y + h, ry + rh) - top]
 
 
-def _source_guard(info, source, meta, use_selection, region, native):
+def _source_guard(info, source, meta, use_selection, region, native, *, crop_to_selection):
     """Check the snapshot against its read, then against the inputs used to plan the edit."""
     guard = meta.get("source_guard")
     doc_id = info["document_id"]
@@ -86,7 +86,7 @@ def _source_guard(info, source, meta, use_selection, region, native):
         if info["selection"] is None or selection["bounds"] != _rect_values(info["selection"]):
             raise _patch_protocol_error("Selection changed before the pixel read.",
                                         code=protocol.STALE_SOURCE, document_id=doc_id)
-        if selection["outside"] == 0:
+        if crop_to_selection and selection["outside"] == 0:
             # The Bridge may keep the full scope when its first exterior probe was inconclusive.
             allowed.append(_clip(scope, selection["bounds"]))
     if guard["region"] not in allowed or guard["projection"] != sha256(native).hexdigest():
@@ -95,59 +95,57 @@ def _source_guard(info, source, meta, use_selection, region, native):
 
 
 def apply_effect(command, params, bridge, target, layer, deadline_mono):
-    guarded = command in GUARDED_COMMANDS
-    if guarded:
-        _require_patch_support(bridge)
+    recolor = command in RECOLOR_COMMANDS
+    _require_patch_support(bridge, recolor=recolor)
     info = bridge.call("doc.info", target)
     doc_id = info["document_id"]
     fmt = check_rgba_format(info, op_name=command)
-    source = _source_layer(info, layer, strict_uuid=guarded)
+    source = _source_layer(info, layer)
     with pixel_exchange() as (src, dst):
-        request = {"layer": source["uuid"]}
-        if guarded:
-            request["guard_source"] = True
-        if params.get("use_selection"):
+        request = {"layer": source["uuid"], "guard_source": True}
+        use_selection = params.get("use_selection", False)
+        if use_selection:
             request["selection_path"] = str(dst)
-            if guarded:
+            if recolor:
                 request["crop_to_selection"] = True
-        region = _effect_rect(params, info) if guarded and params["rect"] else None
-        image, meta = read_pixels(bridge, doc_id, request, region, src, deadline_mono, native=guarded)
-        guard = None
+        region = _effect_rect(params, info) if recolor and params["rect"] else None
+        image, meta = read_pixels(bridge, doc_id, request, region, src, deadline_mono, native=True)
         try:
-            if guarded:
-                guard = _source_guard(info, source, meta, params["use_selection"], region, image)
+            guard = _source_guard(info, source, meta, use_selection, region, image, crop_to_selection=recolor)
+            if not recolor:
+                image = pixels.to_rgba(image, meta)
             result = _render(command, params, image, info, meta, dst)
-            patch = build_patch(image, result, meta) if guarded else None
+            patch = build_patch(image, result, meta) if recolor else None
         except ValueError as exc:
             raise protocol.OpError(protocol.INVALID_PARAMS, str(exc)) from None
         except MemoryError:
             raise protocol.OpError(protocol.OPERATION_FAILED, "Not enough memory to process this layer") from None
         protocol.remaining(deadline_mono)
         origin = (meta["x"], meta["y"])
-        if guarded:
+        if recolor:
             if patch is None:
                 return {"document_id": doc_id, "source_layer": source["uuid"], "bounds": None,
                         "changed_pixels": 0, "undo_steps": 0, "summary": "Matched pixels already have the requested color"}
             result, origin = patch.bgra, patch.origin
         # Other effects can replace whole rectangles, including pixels made fully transparent.
-        mask_source = not guarded and bool(np.any((result[..., 3] < 1) & (image[..., 3] > 0)))
+        mask_source = not recolor and bool(np.any((result[..., 3] < 1) & (image[..., 3] > 0)))
         del image
         edit, bounds = create_paint_layer(
             bridge, doc_id, params["name"], result, origin, fmt,
             {"above": source["uuid"]}, dst, deadline_mono, mask_source=mask_source, source_guard=guard,
-            local_recolor=guarded, hide_mask=patch.hide_mask if guarded else None,
+            local_recolor=recolor, hide_mask=patch.hide_mask if recolor else None,
             with_export_check=params.get("_with_export_check", False),
         )
     summary = f"Created {params['name']} on a separate paint layer"
-    if guarded:
+    if recolor:
         edit["changed_pixels"] = patch.changed_pixels
         if edit.get("composite_check_required"):
             summary += ". Check the full composite before exporting."
     return {**edit, "bounds": bounds, "source_layer": source["uuid"], "summary": summary}
 
 
-def _source_layer(info, layer, *, strict_uuid=False):
-    node = find_node(info, layer, strict_uuid=strict_uuid)
+def _source_layer(info, layer):
+    node = find_node(info, layer, strict_uuid=True)
     if info["color_depth"] not in pixels.INTEGER_MAX:
         raise protocol.OpError(protocol.UNSUPPORTED_OPERATION, "Photo effects require U8 or U16 RGBA pixels")
     if (node["type"] != "paintlayer" or not node["visible"] or node["locked"]
@@ -168,7 +166,7 @@ def _render(command, params, image, info, meta, selection_path):
 
     mask = None
     if params["use_selection"]:
-        mask = _selection_mask(meta, selection_path, native=command in GUARDED_COMMANDS)
+        mask = _selection_mask(meta, selection_path, native=command in RECOLOR_COMMANDS)
     elif command == "+keep-color" and params["rect"]:
         # Selective color also changes the pixels outside the rectangle.
         mask = _rectangle_mask(meta, _effect_rect(params, info))

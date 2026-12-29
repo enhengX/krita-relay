@@ -13,7 +13,8 @@ Use the local `krita-relay` CLI. You identify the subject and choose the edit. K
 
 On Windows, run commands in the environment where the CLI is installed. Replace `/absolute/` in these examples with a full path such as `C:/Pictures/`. Quote paths containing spaces. Forward slashes also work inside JSON. Use PowerShell 7.3+ for the quoted JSON examples.
 
-- If the skill was copied without the CLI or plugin, see [Setup](#setup) below. Use `krita-relay doctor` to diagnose a connection problem.
+- If the skill was copied without the CLI or plugin, see [Setup](#setup) below. Use `krita-relay doctor` to diagnose a connection problem, open modal dialogs (`modal_open`), or missing Krita host capabilities (`host_capabilities`: `available`, `missing`, `unchecked`).
+- If a command returns `BUSY` with `error.details.reason` set to `"modal_open"`, Krita has an open modal dialog. Ask the user to close it in Krita before retrying. Never auto-dismiss dialogs or replay a write blindly when `outcome` is `"unknown"`.
 - Use `krita-relay status` to list open documents or `krita-relay status --doc` to inspect the active document, layer tree, selection and undo state. To open an image, use `krita-relay file +open --path /absolute/input.png`.
 - Check `ok` in each JSON response. On failure read `error.code` and `error.message`. The optional `--jq .image_path` projects a field into `result`. Help and version output are plain text.
 - Use the document ID from the open or inspection result as `$doc`. Pass `--doc "$doc"` on subsequent edits and queries. If the ID expires, identify the document again. Prefer a layer UUID from `result.document.layers` when names repeat.
@@ -30,6 +31,7 @@ For a visual target, run `krita-relay canvas +view --doc "$doc" --grid` and insp
 - [Colors, photos and line art](references/color.md) covers pixel sampling, locating color patches, image statistics, enhancement, recoloring, exact RGB replacement, selective color, grayscale, cutouts and ink extraction.
 - [Annotations and covers](references/annotate.md) covers text, watermarks, shapes, spotlights, magnified details, opaque covers, blur and mosaic. Check the exported image before sharing. The layered file may retain covered content.
 - Export to a new absolute path with `krita-relay file +export --doc "$doc" --path /absolute/result.png`. Use PNG for transparency. JPEG is also supported. Only pass `--overwrite` when replacement was requested. Export stages to a temporary file beside the destination, verifies PNG/JPEG structure and dimensions before replacing or publishing, and adds no undo step.
+- To save an editable layered `.kra` copy without changing the open document or its undo history, use `krita-relay file +save-copy --doc "$doc" --path /absolute/copy.kra`. It only creates a new file (refuses overwriting existing files or the source document's path), stages a sibling `.kra`, verifies the archive and a headless reopen before publishing, and requires `save_copy_v1`.
 - When export speed matters more than file size, PNG supports `--fast-png` or `"fast_png": true` in an export step's `params`. Compression level 1 is lossless. Omit it for Krita defaults or JPEG. A Bridge without `fast_png_v1` stops the batch before the first step.
 - In a batch that recolors and then exports, `geometry +crop` and `geometry +resize-canvas` require `recolor_geometry_v1` and re-verify the tracked patches. Put `geometry +scale` or `geometry +orient` before recoloring, or export separately after inspecting the composite.
 

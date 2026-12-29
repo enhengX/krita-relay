@@ -31,24 +31,15 @@ def execute(command, params, *, bridge, target, layer, deadline_mono):
     return {**result, "summary": "Added a solid-color fill layer"}
 
 
-def _import_layer(info, params, bridge, deadline_mono):
+def _prepare_import_pixels(path, scale, depth, convert):
     import cv2
     import numpy as np
     from .imaging import pixels
 
-    fmt = check_rgba_format(info, op_name="import")
-    depth = fmt["color_depth"]
-    ref_rect = resolve_ref_rect_from_info(info, params)
-    try:
-        doc_x, doc_y = coords.resolve_point(
-            params["x"], params["y"], coord_space=params["coord_space"], ref_rect=ref_rect)
-    except ValueError as exc:
-        raise protocol.OpError(protocol.INVALID_PARAMS, str(exc)) from None
-
     # IMREAD_UNCHANGED preserves alpha but suppresses EXIF orientation. JPEG has no alpha.
     try:
         # Let Python open Unicode filenames, including paths outside the Windows code page.
-        data = Path(params["path"]).read_bytes()
+        data = Path(path).read_bytes()
         jpeg = data.startswith(b"\xff\xd8\xff")
         flags = cv2.IMREAD_ANYCOLOR | cv2.IMREAD_ANYDEPTH if jpeg else cv2.IMREAD_UNCHANGED
         image = cv2.imdecode(np.frombuffer(data, np.uint8), flags) if data else None
@@ -56,19 +47,14 @@ def _import_layer(info, params, bridge, deadline_mono):
     except (OSError, cv2.error):
         image = None
     if image is None:
-        raise protocol.OpError(protocol.INVALID_PARAMS, f"Could not read image file: {params['path']}")
-    try:
-        rgba = pixels.from_cv_image(image)
-    except ValueError as exc:
-        raise protocol.OpError(protocol.INVALID_PARAMS, str(exc)) from None
+        raise protocol.OpError(protocol.INVALID_PARAMS, f"Could not read image file: {path}")
+    rgba = pixels.from_cv_image(image)
 
-    scale = params["scale"]
     height, width = rgba.shape[:2]
     scaled_w, scaled_h = width * scale, height * scale
     if not math.isfinite(scaled_w) or not math.isfinite(scaled_h):
         raise protocol.OpError(protocol.INVALID_PARAMS, "Scaled image exceeds pixel buffer limits")
     new_w, new_h = max(1, round(scaled_w)), max(1, round(scaled_h))
-    convert = info["color_profile"] != pixels.SRGB_PROFILE
     wire_depth = depth
     if convert:
         source_depth = next((name for name, dtype in pixels.DTYPES.items() if dtype == image.dtype), "F32")
@@ -89,6 +75,26 @@ def _import_layer(info, params, bridge, deadline_mono):
         np.divide(rgb, alpha, out=rgb, where=alpha > 0)
         rgb[alpha[..., 0] <= 0] = 0
         np.clip(rgba, 0.0, 1.0, out=rgba)
+    return rgba, wire_depth
+
+
+def _import_layer(info, params, bridge, deadline_mono):
+    import cv2
+    from .imaging import pixels
+
+    depth = check_rgba_format(info, op_name="import")["color_depth"]
+    ref_rect = resolve_ref_rect_from_info(info, params)
+    convert = info["color_profile"] != pixels.SRGB_PROFILE
+    try:
+        doc_x, doc_y = coords.resolve_point(
+            params["x"], params["y"], coord_space=params["coord_space"], ref_rect=ref_rect)
+        rgba, wire_depth = _prepare_import_pixels(params["path"], params["scale"], depth, convert)
+    except ValueError as exc:
+        raise protocol.OpError(protocol.INVALID_PARAMS, str(exc)) from None
+    except MemoryError:
+        raise protocol.OpError(protocol.OPERATION_FAILED, "Not enough memory to import the image") from None
+    except cv2.error:
+        raise protocol.OpError(protocol.OPERATION_FAILED, "OpenCV could not process the imported image") from None
 
     channel_order = "BGRA" if wire_depth in pixels.INTEGER_MAX else "RGBA"
     meta = {

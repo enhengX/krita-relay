@@ -8,7 +8,7 @@ from krita_relay_bridge import protocol
 from krita_relay_bridge.dispatch import OpError
 from krita_relay_bridge.ops import build_ops
 
-from .fakes import (FakeAction, FakeSelection, FakeApp, FakeDocument, FakeUndoStack,
+from .fakes import (FakeAction, FakeSelection, FakeApp, FakeDocument, FakeLayerWindow, FakeUndoStack,
                     FakeView, FakeWindow, make_context, make_ops, single_document)
 
 
@@ -26,6 +26,40 @@ def test_unchanged_crop_does_not_claim_an_undo_step():
     result = make_ops(single_document(doc))["doc.crop"]({"x": 0, "y": 0, "width": 40, "height": 20})
     assert doc.calls == []
     assert result["undo_steps"] == 0
+
+
+@pytest.mark.parametrize("op,params", [
+    ("doc.scale", dict(width=8, height=4)),
+    ("doc.rotate", dict(degrees=90)),
+    ("doc.mirror", dict(axis="horizontal")),
+])
+def test_dispatch_stops_expired_geometry_before_native_write(monkeypatch, op, params):
+    from krita_relay_bridge.dispatch import Dispatcher
+
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=FakeSelection))
+    monkeypatch.setattr(protocol, "monotonic", lambda: 3.0)
+    selection = FakeSelection(1, 1, 2, 2)
+    doc = FakeDocument(selection=selection)
+    app = single_document(doc)
+    app.actions["mirrorAllNodesX"] = FakeAction(lambda: True, lambda: "Mirror", lambda: pytest.fail("late mirror"))
+    reply = Dispatcher(make_ops(app)).handle({"op": op, "params": params}, deadline_mono=2.0)
+    assert reply["error"]["code"] == protocol.TIMEOUT
+    assert reply["error"]["details"]["outcome"] == "not_applied"
+    assert not doc.calls and doc.selection() is selection
+
+
+def test_mirror_deadline_after_selection_clear_restores_selection_without_flipping(monkeypatch):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=FakeSelection))
+    selection = FakeSelection(1, 2, 3, 1)
+    doc = FakeDocument(selection=selection)
+    app = single_document(doc)
+    app.actions["mirrorAllNodesX"] = FakeAction(lambda: True, lambda: "Mirror", lambda: pytest.fail("late mirror"))
+    monkeypatch.setattr(protocol, "monotonic", lambda: 3.0 if doc.selection() is None else 1.0)
+    with pytest.raises(OpError) as exc:
+        make_ops(app)["doc.mirror"]({"axis": "horizontal"}, deadline_mono=2.0)
+    assert exc.value.code == protocol.TIMEOUT
+    assert doc.selection()._v == selection._v
+    assert doc.stack.done == ["", ""]
 
 
 @pytest.mark.parametrize("override", [{"x": -1}, {"height": 0}, {"width": 100001},
@@ -91,6 +125,47 @@ def test_rotate_passes_radians_and_reports_new_size():
     result = ops["doc.rotate"]({"degrees": 90})
     assert doc.calls == [("rotateImage", pytest.approx(math.pi / 2))]
     assert (result["width"], result["height"]) == (300, 400)
+
+
+@pytest.mark.parametrize("mode", ["plain", "selection", "rejected"])
+def test_mirror_drains_layer_updates_before_view_restore_or_immediate_close(monkeypatch, mode):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=FakeSelection))
+    selection = None if mode == "plain" else FakeSelection(1, 2, 3, 2)
+    doc, other = FakeDocument(selection=selection), FakeDocument("front")
+    app = single_document(doc)
+    window = FakeLayerWindow([FakeView(doc)], [])
+    app._windows = [window]
+    front = window.addView(other)
+    app.docs.append(other)
+    synchronized, flushed = [], []
+
+    def active_node():
+        # libkis exposes queued node changes to the model at this point.
+        synchronized[:] = doc.stack.done
+        return None
+
+    def flush():
+        current = doc.selection()
+        flushed.append((window.activeView().document(), current.x() if current else None, synchronized.copy()))
+
+    doc.activeNode = active_node
+    window.model.rowCount = lambda: 1
+    window.model.processUpdateQueue = flush
+    app.actions["mirrorAllNodesX"] = FakeAction(
+        lambda: mode != "rejected" or doc.selection() is not None, lambda: "Mirror",
+        lambda: doc.did("Mirror Layers", "mirror"))
+    ctx = make_context(app)
+    mirror = build_ops(ctx)["doc.mirror"]
+    params = {"document_id": ctx.documents.id_for(doc), "axis": "horizontal"}
+    if mode == "rejected":
+        with pytest.raises(OpError, match="unavailable"):
+            mirror(params)
+        assert flushed == [(doc, 1, ["", ""])]
+    else:
+        result = mirror(params)
+        assert result["undo_steps"] == (3 if selection else 1)
+        assert flushed == [(doc, 36, ["", "Mirror Layers", ""]) if selection else (doc, None, ["Mirror Layers"])]
+    assert window.activeView() is front
 
 
 def test_mirror_brings_target_view_to_front_then_restores():
@@ -194,16 +269,19 @@ def test_mirror_keeps_mounted_empty_selection_without_writing_empty_pixels(monke
 
 
 @pytest.mark.parametrize("case,code", [("missing", protocol.OPERATION_FAILED),
+                                       ("disabled", protocol.OPERATION_FAILED),
                                        ("size", protocol.INVALID_PARAMS),
                                        ("default", protocol.INVALID_PARAMS),
                                        ("view", protocol.OPERATION_FAILED)])
-def test_mirror_rejects_before_clearing_selection(case, code):
+def test_mirror_rejects_before_clearing_selection(case, code, monkeypatch):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=FakeSelection))
     sel = FakeSelection(0, 0, 8193 if case == "size" else 2, 8192 if case == "size" else 1,
                         default_pixel=127 if case == "default" else 0)
     doc = FakeDocument("target", selection=sel)
     app = single_document(doc)
+    doc.stack.undone.append("Artist stroke")
     if case != "missing":
-        app.actions["mirrorAllNodesY"] = FakeAction(lambda: True, lambda: "Mirror",
+        app.actions["mirrorAllNodesY"] = FakeAction(lambda: case != "disabled", lambda: "Mirror",
                                                    lambda: pytest.fail("unexpected mirror"))
     if case == "view":
         app._windows[0]._views.clear()
@@ -214,6 +292,10 @@ def test_mirror_rejects_before_clearing_selection(case, code):
     with pytest.raises(OpError) as error:
         build_ops(ctx)["doc.mirror"]({"document_id": doc_id, "axis": "vertical"})
     assert error.value.code == code and doc.selection() is sel and not doc.calls
+    assert doc.stack.done == [] and doc.stack.undone == ["Artist stroke"]
+    if case == "disabled":
+        assert error.value.details["outcome"] == "not_applied"
+        assert error.value.details["confirmed_undo_steps"] == 0
     assert not ctx.documents.history.for_document(doc_id).undo
 
 
@@ -283,7 +365,8 @@ def test_mirror_completion_failure_protects_selection_and_invalidates_only_targe
     assert not other_history.unknown_undo and len(other_history.undo) == 1
 
 
-def test_mirror_failure_restores_original_selection_and_records_both_writes(monkeypatch):
+@pytest.mark.parametrize("disabled_after_clear", [False, True])
+def test_mirror_failure_restores_original_selection_and_records_both_writes(monkeypatch, disabled_after_clear):
     monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=FakeSelection))
     selection = FakeSelection(-2, -1, 3, 2, default_pixel=255)
     selection.mask = b"\x10\x20\x30\x40\x50\x60"
@@ -291,12 +374,13 @@ def test_mirror_failure_restores_original_selection_and_records_both_writes(monk
     app = single_document(doc)
 
     def fail():
-        assert doc.selection() is None
+        assert doc.selection() is None and not disabled_after_clear
         raise RuntimeError("mirror rejected")
 
-    app.actions["mirrorAllNodesX"] = FakeAction(lambda: True, lambda: "Mirror", fail)
+    app.actions["mirrorAllNodesX"] = FakeAction(
+        lambda: not disabled_after_clear or doc.selection() is not None, lambda: "Mirror", fail)
     ctx = make_context(app)
-    with pytest.raises(OpError, match="mirror rejected") as error:
+    with pytest.raises(OpError, match="unavailable" if disabled_after_clear else "mirror rejected") as error:
         build_ops(ctx)["doc.mirror"]({"axis": "horizontal"})
     assert error.value.code == protocol.OPERATION_FAILED
     assert doc.selection()._v == selection._v and doc.selection().mask == selection.mask

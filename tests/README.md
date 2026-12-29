@@ -40,6 +40,16 @@ Check U8 and U16 output byte for byte against the floating-point reference. Incl
 
 For a batch that exports after recoloring, verify that the CLI stops before the first edit if the Bridge lacks `recolor_export_v1`. With an updated Bridge, test disjoint and overlapping patch rectangles on one source. Disjoint patches can pass verification. Overlapping rectangles must leave the export destination unchanged. Inspect the composite and export separately.
 
+On a red 256 × 256 layer, replace red with green in the left half and then in the right half, naming the same original layer each time. In the same batch, crop to the left half and export. Repeat with a fresh document and the right half. Both PNGs must be green, 128 × 256, with the original alpha. Run once with alpha 255 and once with 128.
+
+For a linked-layer save-copy test, place a blue `link.png` beside a test project and an orange `link.png` one folder above it. Add the blue image as a file layer. Run `file +save-copy` to a new name beside the project. Reopen the published copy in Krita and verify that the linked layer and canvas are blue. Check that the original path, unsaved state and undo history are unchanged.
+
+In a disposable Krita session, add a hidden paint layer with an off-canvas stroke and a transparency mask. Check that saving succeeds with a global selection. During verification, change one hidden paint or mask pixel in the reopened document only. The composite should remain identical and publication must fail. Simulate a failure while restoring batch mode and check that only the original document remains. A persistent refusal to close the copy must stop publication with `close_save_copy`.
+
+With a soft selection active, crop and undo. Disable the native horizontal mirror action and try `geometry +orient --flip horizontal`. Check that the selection is unchanged and redo still reapplies the crop. Undo the crop again, re-enable the action, flip and immediately close the disposable document. Check that Krita stays responsive.
+
+In a fresh document, batch a crop, a scaled image import and an export. Inject an OpenCV resize failure or a memory allocation failure during import. Expect one completed step, one confirmed undo step, no new layer and no export. Undo once to restore the original canvas.
+
 Repeat with `"fast_png": true` in the export step. With a Bridge missing `fast_png_v1`, even a preceding open or ordinary export must remain unexecuted. Compare `file +export` with and without `--fast-png` on a photo, a recolored illustration and a transparent document. Use new paths, alternate the order after warming up, and record elapsed time and bytes. Decode each PNG and compare all pixels, alpha and color profile against the reference. Check that export preserves the document and undo history.
 
 Recolor commands also require `local_recolor_v2`. Check that same-length changes to the patch or mask stop the first write. In a fresh half-transparent red document, chain two replacements from red to green to blue, first using the active layer and then in a separate run naming the first result as the second source. Both batches must export the same blue PNG with the original alpha. Replacing a mask or adding a stroke outside the patch must stop export. Race a second file into a new destination and check that the default export preserves it.
@@ -74,16 +84,22 @@ Run from an editable checkout with the development dependencies installed. Close
 ```powershell
 $krita = ".local/krita-x64-5.3.5"
 python -m scripts.krita_live --portable $krita --output .local/live-qa/smoke
+python -m scripts.krita_live --portable $krita --output .local/live-qa/flip-close --only flip-close
+python -m scripts.krita_live --portable $krita --output .local/live-qa/edit-close --only edit-close
 python -m scripts.krita_live --portable $krita --output .local/live-qa/scenes --suite scenes --download
 python -m scripts.krita_live --portable $krita --output .local/live-qa/stress --suite stress --size 4096 --cycles 100
 ```
 
-The default smoke check uses a generated 256 × 256 image and needs no network. The first `--download` run caches the reference files in `.local/live-qa/fixtures`. Omit the flag to require existing files, or point `--fixtures` at an offline cache. Filenames and required SHA-256 hashes are in [fixtures.py](../scripts/krita_live/fixtures.py). Reference images and exports stay outside the package.
+The smoke, flip-close and edit-close checks use generated 256 × 256 images and need no network. The first `--download` run caches the reference files in `.local/live-qa/fixtures`. Omit the flag to require existing files, or point `--fixtures` at an offline cache. Filenames and required SHA-256 hashes are in [fixtures.py](../scripts/krita_live/fixtures.py). Reference images and exports stay outside the package.
 
 - The illustration is Tyson Tan’s [Kiki Paints Over the Waves](https://tysontan.com/gallery/gallery-mascots/kiki-splash-2026/). The transparent character is Kasuga’s [Adult Wikipe-tan](https://commons.wikimedia.org/wiki/File:Adult_Wikipe-tan.png) (CC BY-SA 3.0).
 - The oil painting is Vincent van Gogh’s [The Starry Night](https://commons.wikimedia.org/wiki/File:Vincent_van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg) (public domain). The landscape is Raita Futo’s [Autumn colored Japanese Alps](https://commons.wikimedia.org/wiki/File:Autumn_colored_Japanese_Alps_%2851830705742%29.jpg) (CC BY 2.0).
 
-`--suite scenes` covers smoke, a 0.00001° exact color match, four artworks, soft selection weights, a saved and reopened 64-layer KRA, a filter group with a transparency mask, and an 8192 × 8192 illustration. The reopened KRA also runs 16 point samples in one batch against the source layer's UUID. The probe checks each result against the host's native pixel values. The scene records the batch time in `batch_16_samples_ms`. Each CLI command starts a new process. Check the layer and mask counts, source and selection hashes, undo and redo composites, and decoded export pixels. The filter case must stop the batch before export. Use `--only soft`, `--only layers`, `--only complex` or `--only large` to isolate a case.
+`--only flip-close` tests both flip axes with and without a soft selection. `--only edit-close` tests closing immediately after cropping, rotating a non-square canvas, scaling, undoing a crop or flip, and redoing either edit. It checks 14 fresh documents, half with soft selections. The selected flip requires three native steps each way to include the selection changes.
+
+Both close checks reuse the CLI interpreter so process shutdown cannot hide a pending layer update. The next request closes the document immediately. The probe acknowledges the close after 300 ms, giving Krita's layer timer time to fire. An exit before acknowledgement fails the test.
+
+`--suite scenes` includes both close checks, smoke, a 0.00001° exact color match, four artworks, soft selection weights, a saved and reopened 64-layer KRA, a filter group with a transparency mask, and an 8192 × 8192 illustration. The reopened KRA also runs 16 point samples in one batch against the source layer's UUID. The probe checks each result against the host's native pixel values. The scene records the batch time in `batch_16_samples_ms`. Each CLI command outside the two close checks starts a new process in this suite. Check the layer and mask counts, source and selection hashes, undo and redo composites, and decoded export pixels. The filter case must stop the batch before export. Use `--only soft`, `--only layers`, `--only complex` or `--only large` to isolate a case.
 
 `--suite stress` reuses the CLI interpreter and one real document. It alternates RGB replacement and hue recoloring on a half-transparent layer over the illustration. Each cycle undoes both steps, redoes them, exports and decodes a PNG, and undoes again. Only a verified temporary PNG is removed. The default canvas edge is 1024. Pass `--size 4096` for the full workload. `--suite all` runs scenes and stress in sequence.
 

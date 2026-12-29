@@ -148,15 +148,41 @@ def _layer_dock_model(dock):
     return models[0] if len(models) == 1 else None
 
 
+def _layer_model(window, qwindow):
+    model = _read_dock(window, "KisLayerBox", "LayerBox", _layer_dock_model)
+    if model is None:
+        model = next((item for item in qwindow.findChildren(QAbstractItemModel)
+                      if item.metaObject().className() == "KisNodeModel"), None)
+    return model
+
+
+def flush_layer_updates(app, doc, view):
+    """Finish pending layer notifications before the target view can be detached."""
+    try:
+        if active_target_view(app, doc) != view:
+            return
+        # libkis Document::activeNode forces delivery of synchronized node
+        # changes that ordinary processEvents() can defer until the next turn.
+        doc.activeNode()
+        if active_target_view(app, doc) != view:
+            return
+        window = _active_window(app)
+        model = _layer_model(window, window.qwindow())
+        # Krita 5.3.5 keeps queued nodes after detaching its index converter.
+        # Run the same Qt slot now, while the model still has a live root.
+        flush = getattr(model, "processUpdateQueue", None)
+        if callable(flush) and model.rowCount() > 0:
+            flush()
+    except (AttributeError, RuntimeError, TypeError):
+        log.debug("Cannot flush the current Krita layer model", exc_info=True)
+
+
 def _sync_active_layer(window, doc):
     """Clear stale KoSelection state, align the tool canvas, and reselect the active node."""
     get_qwindow = getattr(window, "qwindow", None)
     if get_qwindow is None or (qwindow := get_qwindow()) is None:
         return
-    model = _read_dock(window, "KisLayerBox", "LayerBox", _layer_dock_model)
-    if model is None:
-        model = next((item for item in qwindow.findChildren(QAbstractItemModel)
-                      if item.metaObject().className() == "KisNodeModel"), None)
+    model = _layer_model(window, qwindow)
     if model is None:
         return
     active = doc.activeNode()
@@ -397,13 +423,15 @@ def _steps(params) -> int:
 
 
 def _require_target(app, doc, doc_id, history, performed, *, pending=False):
-    if active_target_view(app, doc) is None:
+    view = active_target_view(app, doc)
+    if view is None:
         detail = ""
         if pending:
             history.mark_unknown()
             detail = "; last action outcome unknown"
         raise OpError(protocol.OPERATION_FAILED, f"document {doc_id}: active view changed; "
                                                   f"{performed} confirmed step(s){detail}")
+    return view
 
 
 def _step_confirmed(app, doc, direction, baseline, sides, fingerprint):
@@ -452,14 +480,18 @@ def ops(ctx) -> dict:
                     token = source[-1] if source else None
                     known = token is not None and token.matches(direction, fingerprint, side["command"])
                     action = _require_action(app, action_name)
-                    _require_target(app, doc, doc_id, history, performed)
+                    view = _require_target(app, doc, doc_id, history, performed)
                     check_deadline(deadline_mono, doc_id, performed)
-                    action.trigger()
-                    doc.waitForDone()
-                    _require_target(app, doc, doc_id, history, performed, pending=True)
-                    # Flush size and projection events before another crop/rotate undo so
-                    # stale OpenGL texture updates do not hit the next geometry change.
-                    ctx.process_events()
+                    try:
+                        action.trigger()
+                        doc.waitForDone()
+                        _require_target(app, doc, doc_id, history, performed, pending=True)
+                        # Deliver size and projection events before the next geometry change.
+                        ctx.process_events()
+                    finally:
+                        # Restoring a selection can queue layer changes even if
+                        # the action fails before the history cursor is confirmed.
+                        flush_layer_updates(app, doc, view)
                     _require_target(app, doc, doc_id, history, performed, pending=True)
                     if not _step_confirmed(app, doc, direction, baseline, sides, fingerprint):
                         history.mark_unknown()

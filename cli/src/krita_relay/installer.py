@@ -452,7 +452,23 @@ def install_skill(
     }
 
 
-def _clean_backups(staged, backups, archive, *, label: str = "Bridge", keep_archive: bool = False,
+def _bridge_files_changed(previous: Path, installed: Path) -> bool:
+    """Only discard an old Bridge when the new installation contains its files unchanged."""
+    if previous.is_symlink() or installed.is_symlink():
+        return True
+    if previous.is_dir():
+        if previous.name == "__pycache__":
+            return any(child.is_symlink() or not child.is_file() or child.suffix != ".pyc"
+                       for child in previous.iterdir())
+        return not installed.is_dir() or any(
+            _bridge_files_changed(child, installed / child.name) for child in previous.iterdir()
+        )
+    return (not previous.is_file() or not installed.is_file()
+            or previous.stat().st_size != installed.stat().st_size
+            or previous.read_bytes() != installed.read_bytes())
+
+
+def _clean_backups(staged, backups, archive, *, label: str = "Bridge", keep_archive: bool | None = None,
                    deadline_mono: float | None = None):
     if not backups:
         return []
@@ -461,6 +477,11 @@ def _clean_backups(staged, backups, archive, *, label: str = "Bridge", keep_arch
         return [f"{label} installed. Kept original backups because the timeout expired before cleanup: {backup_list}"]
     # Recursive deletion can fail after some files have already gone.
     try:
+        if keep_archive is None:
+            # Compare the actual swapped-out files. An earlier check can miss
+            # changes made while the new Bridge is being staged.
+            keep_archive = any(_bridge_files_changed(backup, target)
+                               for _, target, backup in staged if backup in backups)
         with tarfile.open(archive, "x") as bundle:
             for _, target, backup in staged:
                 if backup in backups:

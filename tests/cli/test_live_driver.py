@@ -49,7 +49,7 @@ def test_rechecks_discovery_before_each_request(host):
 
 
 @pytest.mark.parametrize("cases,expected", [
-    (("smoke", "complex", "soft"), set()),
+    (("smoke", "complex", "soft", "flip-close", "edit-close"), set()),
     (("layers",), {"anime"}),
     (("large",), {"anime"}),
     (("stress",), {"anime"}),
@@ -128,6 +128,101 @@ def test_driver_reports_only_verified_scenes_and_closes_documents(host, monkeypa
         result, = client.records
         assert result["history_ms"] == {"+undo": 2, "+redo": 2}
         assert result["export_ms"] == 3 and result["changed"] == 256**2
+
+
+@pytest.mark.parametrize("crash", [False, True])
+def test_flip_close_driver_requires_a_live_host_after_every_flip(host, monkeypatch, crash):
+    calls, records = [], []
+
+    def new(case, size):
+        assert size == 256
+        calls.append(case)
+        return {"selection_sha": "weights" if case == "soft" else None}
+
+    def flip(*args):
+        assert not client.cold and args[:3] == ("geometry", "+orient", "--flip")
+        steps = 3 if calls[-1] == "soft" else 1
+        calls.append(args[3])
+        return {"undo_steps": steps}, 10
+
+    def close():
+        calls.append("close")
+        if crash:
+            raise RuntimeError("Krita exited before responding")
+
+    client = SimpleNamespace(new=new, call=flip, close=close, record=records.append)
+    monkeypatch.setattr(driver, "portable_krita", lambda *args: nullcontext(host))
+    monkeypatch.setattr(driver, "Client", lambda host, cold: client)
+    with pytest.raises(RuntimeError, match="Krita exited") if crash else nullcontext():
+        driver.main(["--portable", "unused", "--output", str(host.run), "--only", "flip-close"])
+    summary = json.loads((host.run / "summary.json").read_bytes())
+    assert summary["passed"] is (not crash) and summary["scenes"] == records
+    if crash:
+        assert calls == ["soft", "horizontal", "close"] and not records
+    else:
+        assert calls == [step for case in ("soft", "smoke") for axis in ("horizontal", "vertical")
+                         for step in (case, axis, "close")]
+        assert len(records[0]["checks"]) == 4
+
+
+@pytest.mark.parametrize("fault,message", [
+    (None, None),
+    ("size", "Unexpected scale dimensions"),
+    ("steps", "Unexpected flip history"),
+    ("undo", "Incomplete undo after flip"),
+    ("setup", "Incomplete undo before redo"),
+    ("redo", "Incomplete redo after flip"),
+    ("crash", "Krita exited"),
+])
+def test_edit_close_checks_edits_and_history_before_recording(host, monkeypatch, fault, message):
+    documents, records = [], []
+
+    def new(case, size):
+        assert size == 256
+        documents.append([case])
+        return {"selection_sha": "weights" if case == "soft" else None}
+
+    def call(domain, command, *args):
+        assert not client.cold
+        actions = documents[-1]
+        if domain == "geometry":
+            if command == "+orient":
+                assert args in (("--degrees", "90"), ("--flip", "horizontal"))
+                edit = "rotate" if args[0] == "--degrees" else "flip"
+                width, height = (135, 120) if edit == "rotate" else (256, 256)
+            else:
+                edit = command[1:]
+                width, height = int(args[args.index("--width") + 1]), int(args[args.index("--height") + 1])
+            actions.append(edit)
+            steps = 3 if edit == "flip" and actions[0] == "soft" and fault != "steps" else 1
+            return dict(undo_steps=steps, width=width, height=0 if fault == "size" and edit == "scale" else height), 1
+        steps = 3 if actions[:2] == ["soft", "flip"] else 1
+        assert domain == "undo" and args == ("--steps", str(steps))
+        actions.append(command[1:])
+        if steps == 3 and (fault == command[1:] or fault == "setup" and len(documents) == 7):
+            steps -= 1
+        return dict(performed=steps), 2
+
+    def close():
+        documents[-1].append("close")
+        if fault == "crash" and len(documents) == 14:
+            raise RuntimeError("Krita exited before responding")
+
+    client = SimpleNamespace(new=new, call=call, close=close, record=records.append)
+    monkeypatch.setattr(driver, "portable_krita", lambda *args: nullcontext(host))
+    monkeypatch.setattr(driver, "Client", lambda host, cold: client)
+    with pytest.raises(RuntimeError, match=message) if fault else nullcontext():
+        driver.main(["--portable", "unused", "--output", str(host.run), "--only", "edit-close"])
+    summary = json.loads((host.run / "summary.json").read_bytes())
+    assert summary["passed"] is (not fault) and summary["scenes"] == records
+    assert all(actions[-1] == "close" for actions in documents)
+    if fault:
+        assert not records
+    else:
+        expected = [("crop",), ("crop", "rotate"), ("scale",), ("crop", "undo"), ("crop", "undo", "redo"),
+                    ("flip", "undo"), ("flip", "undo", "redo")]
+        assert documents == [[case, *actions, "close"] for case in ("soft", "smoke") for actions in expected]
+        assert len(records[0]["checks"]) == 14
 
 
 @pytest.mark.parametrize("limit", [None, 1.25, 2.0])

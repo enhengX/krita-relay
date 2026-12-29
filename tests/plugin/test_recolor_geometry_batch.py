@@ -123,6 +123,44 @@ def _steps(dest, middle):
     ]
 
 
+@pytest.mark.parametrize("command,method,params", [
+    ("+crop", "crop", dict(x=0, y=0, width=2, height=2)),
+    ("+resize-canvas", "resizeImage", dict(width=2, height=2)),
+    ("+scale", "scaleImage", dict(width=2, height=2)),
+])
+def test_silent_geometry_failure_stops_plain_batch_before_export(geom_batch, command, method, params):
+    setattr(geom_batch.doc, method, lambda *args: None)
+    reply = geom_batch.run(_steps(geom_batch.dest, dict(domain="geometry", command=command, params=params))[1:])
+    assert not reply["ok"] and reply["error"]["code"] == protocol.OPERATION_FAILED
+    details = reply["error"]["details"]
+    assert details["completed"] == details["confirmed_undo_steps"] == 0
+    assert details["failed_effect"]["outcome"] == "unknown"
+    assert not geom_batch.doc.stack.done and not geom_batch.attempts and geom_batch.dest.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("command,params", [
+    ("+crop", dict(x=0, y=0, width=2, height=2)),
+    ("+resize-canvas", dict(width=2, height=2)),
+])
+def test_deadline_expiring_during_recolor_checks_stops_geometry(geom_batch, monkeypatch, command, params):
+    from krita_relay_bridge.ops import geometry
+
+    prepare = geometry.prepare_geometry_checks
+
+    def slow_check(*args):
+        result = prepare(*args)
+        monkeypatch.setattr(protocol, "monotonic", lambda: geom_batch.client.deadline_mono + 1)
+        return result
+
+    monkeypatch.setattr(geometry, "prepare_geometry_checks", slow_check)
+    reply = geom_batch.run(_steps(geom_batch.dest, dict(domain="geometry", command=command, params=params)))
+    assert not reply["ok"] and reply["error"]["code"] == protocol.TIMEOUT
+    details = reply["error"]["details"]
+    assert details["completed"] == 1 and details["failed_effect"]["outcome"] == "not_applied"
+    assert geom_batch.doc.width() == 4 and not geom_batch.attempts
+    assert geom_batch.doc.stack.done == ["Add Layer", "Add Layer"]
+
+
 @pytest.mark.parametrize("middle,expected_steps", [
     (dict(domain="geometry", command="+crop", params=dict(x=0, y=0, width=3, height=3)), 3),
     (dict(domain="geometry", command="+crop", params=dict(x=0, y=0, width=4, height=4)), 2),
@@ -136,6 +174,53 @@ def test_recolor_with_safe_geometry_and_export_succeeds(geom_batch, middle, expe
     assert reply["result"]["undo_steps"] == expected_steps
     assert len(geom_batch.attempts) == 1 and geom_batch.dest.read_bytes() == geom_batch.written[-1]
     assert "export_checks" not in json.dumps(reply) and "_recolor_checks" not in json.dumps(reply)
+
+
+def _two_patches_then_crop(geom_batch, crop_x):
+    steps = [dict(domain="adjust", command="+replace-color", layer="Photo",
+                  params=dict(name=f"patch{x}", source_color="#ff0000", target_color="#00ff00",
+                              rect=dict(x=x, y=0, width=2, height=4))) for x in (0, 2)]
+    steps.extend(_steps(geom_batch.dest, dict(domain="geometry", command="+crop",
+                                              params=dict(x=crop_x, y=0, width=2, height=4)))[1:])
+    return steps
+
+
+@pytest.mark.parametrize("crop_x", [0, 2])
+@pytest.mark.parametrize("alpha", [255, 128])
+@pytest.mark.parametrize("resize", [False, True])
+def test_crop_keeps_empty_siblings_and_masks_in_export_order(geom_batch, crop_x, alpha, resize):
+    geom_batch.source.pixels = bytes((0, 0, 255, alpha)) * 16
+    steps = _two_patches_then_crop(geom_batch, crop_x)
+    if resize:
+        steps.insert(-1, dict(domain="geometry", command="+resize-canvas", params=dict(width=4, height=6)))
+    reply = geom_batch.run(steps)
+    assert reply["ok"], reply
+    assert reply["result"]["completed"] == len(steps) and len(geom_batch.attempts) == 1
+
+
+@pytest.mark.parametrize("change", ["paint", "remove", "mask"])
+def test_export_rechecks_cropped_out_patch(geom_batch, change):
+    call = geom_batch.client.call
+    changed = []
+
+    def inject(op, params=None):
+        if op == "doc.export":
+            empty = geom_batch.doc.rootNode().childNodes()[1]
+            assert empty.bounds().width() == 0
+            if change == "paint":
+                empty.setPixelData(bytes([1, 2, 3, 255]), 0, 0, 1, 1)
+            elif change == "remove":
+                empty.remove()
+            else:
+                geom_batch.source.childNodes()[-1].source.setPixelData(b"\x00", 0, 0, 1, 1)
+            changed.append(change)
+        return call(op, params)
+
+    geom_batch.client.call = inject
+    reply = geom_batch.run(_two_patches_then_crop(geom_batch, 0))
+    assert changed == [change]
+    assert not reply["ok"] and not geom_batch.attempts and geom_batch.dest.read_bytes() == b"old"
+    assert reply["error"]["details"]["failed_effect"]["phase"] == "check_composite"
 
 
 def test_unexpected_external_crop_before_export_still_blocks(geom_batch):
@@ -177,8 +262,149 @@ def test_foreign_history_during_crop_blocks_export(geom_batch):
     geom_batch.doc.crop = crop_with_stroke
     reply = geom_batch.run(_steps(geom_batch.dest, dict(domain="geometry", command="+crop", params=dict(x=0, y=0, width=3, height=3))))
     assert not reply["ok"] and not geom_batch.attempts and geom_batch.dest.read_bytes() == b"old"
+    details = reply["error"]["details"]
+    assert details["failed_step"] == 3
+    assert details["failed_effect"]["phase"] == "check_composite"
+    assert details["results"][1]["undo_command"] is None
+    assert details["confirmed_undo_steps"] == 2
+    assert details["undo_steps_unknown"] is True
+
+
+@pytest.mark.parametrize("middle", [
+    dict(domain="geometry", command="+crop", params=dict(x=0, y=0, width=3, height=3)),
+    dict(domain="geometry", command="+resize-canvas", params=dict(width=8, height=6, anchor="center")),
+])
+def test_batch_export_failure_keeps_confirmed_geometry_undo_steps(geom_batch, middle):
+    steps = _steps(geom_batch.dest, middle)
+    steps[2]["params"]["overwrite"] = False
+    reply = geom_batch.run(steps)
+    assert not reply["ok"] and not geom_batch.attempts and geom_batch.dest.read_bytes() == b"old"
+    details = reply["error"]["details"]
+    assert details["completed"] == 2
+    assert details["undo_steps"] == 3
+    assert details["confirmed_undo_steps"] == 3
+    assert details["undo_steps_unknown"] is False
+
+
+@pytest.mark.parametrize("op,params,expected_cmd,localized_cmd", [
+    ("doc.crop", dict(x=0, y=0, width=20, height=10), "Crop Image", "裁剪图像"),
+    ("doc.resize_canvas", dict(x=0, y=0, width=50, height=25), "Resize Image", "调整图像大小"),
+])
+@pytest.mark.parametrize("case", ["normal", "localized", "foreign", "limit", "no_capacity", "noop"])
+def test_geometry_undo_evidence(op, params, expected_cmd, localized_cmd, case):
+    from krita_relay_bridge.dispatch import Dispatcher
+
+    doc = FakeDocument(width=40, height=20)
+    app = single_document(doc)
+
+    def events():
+        if case == "foreign" and doc.calls:
+            doc.stack.push("User stroke")
+
+    if case == "localized":
+        app.krita_i18nc = lambda ctx, cmd: localized_cmd if cmd == expected_cmd else cmd
+        orig = doc.crop if op == "doc.crop" else doc.resizeImage
+
+        def localized_edit(*args):
+            orig(*args)
+            doc.stack.done[-1] = localized_cmd
+
+        if op == "doc.crop":
+            doc.crop = localized_edit
+        else:
+            doc.resizeImage = localized_edit
+    elif case == "limit":
+        doc.stack.limit = 1
+    elif case == "noop":
+        params = dict(x=0, y=0, width=40, height=20)
+
+    ctx = make_context(app, process_events=events)
+    if case == "no_capacity":
+        ctx.undo_capacity = None
+    doc_id = ctx.documents.id_for(doc)
+    reply = Dispatcher(build_ops(ctx)).handle({
+        "id": "g:1", "op": op, "with_write_evidence": True,
+        "params": {"document_id": doc_id, **params},
+    })
+    assert reply["ok"]
+    if case in ("normal", "localized"):
+        assert reply["confirmed_undo_steps"] == 1
+        assert reply["undo_steps_unknown"] is False
+        assert reply["result"]["undo_command"] == (localized_cmd if case == "localized" else expected_cmd)
+    elif case == "noop":
+        assert reply["confirmed_undo_steps"] == 0
+        assert reply["undo_steps_unknown"] is False
+    else:
+        assert reply["confirmed_undo_steps"] == 0
+        assert reply["undo_steps_unknown"] is True
+        assert reply["result"]["undo_command"] is None
+        assert ctx.documents.history.for_document(doc_id).unknown_undo is True
+
+
+@pytest.mark.parametrize("mode", ["limit", "no_capacity", "desync"])
+def test_recolor_crop_export_blocks_when_geometry_undo_unverified(geom_batch, mode):
+    if mode == "limit":
+        geom_batch.doc.stack.limit = 3
+        orig_crop = geom_batch.doc.crop
+
+        def crop_evicting(x, y, w, h):
+            geom_batch.doc.stack.push("User stroke")
+            orig_crop(x, y, w, h)
+
+        geom_batch.doc.crop = crop_evicting
+    elif mode == "no_capacity":
+        geom_batch.ctx.undo_capacity = None
+    elif mode == "desync":
+        orig_call = geom_batch.client.call
+        orig_text = geom_batch.ctx.app().actions["edit_undo"].text
+        desync = [False]
+        geom_batch.ctx.app().actions["edit_undo"].text = (
+            lambda: "Undo Foreign" if desync[0] else orig_text()
+        )
+
+        def inject_desync(op, params=None):
+            if op == "doc.crop":
+                desync[0] = True
+            return orig_call(op, params)
+
+        geom_batch.client.call = inject_desync
+
+    reply = geom_batch.run(_steps(geom_batch.dest, dict(domain="geometry", command="+crop",
+                                                        params=dict(x=0, y=0, width=3, height=3))))
+    assert not reply["ok"] and not geom_batch.attempts and geom_batch.dest.read_bytes() == b"old"
     assert reply["error"]["details"]["failed_step"] == 3
     assert reply["error"]["details"]["failed_effect"]["phase"] == "check_composite"
+
+
+@pytest.mark.parametrize("op,bad_params", [
+    ("doc.crop", dict(x=0, y=0, width=100, height=10)),
+    ("doc.resize_canvas", dict(x=0, y=0, width=0, height=10)),
+])
+def test_geometry_preflight_rejection_reports_not_applied(op, bad_params):
+    from krita_relay_bridge.dispatch import Dispatcher
+
+    doc = FakeDocument(width=40, height=20)
+    ctx = make_context(single_document(doc))
+    reply = Dispatcher(build_ops(ctx)).handle({"id": "g:bad", "op": op, "params": bad_params})
+    assert not reply["ok"] and reply["error"]["details"]["outcome"] == "not_applied"
+
+
+def test_geometry_exception_during_edit_reports_unknown():
+    from krita_relay_bridge.dispatch import Dispatcher
+
+    doc = FakeDocument(width=40, height=20)
+
+    def boom(x, y, w, h):
+        raise RuntimeError("boom")
+
+    doc.crop = boom
+    ctx = make_context(single_document(doc))
+    reply = Dispatcher(build_ops(ctx)).handle({
+        "id": "g:boom", "op": "doc.crop", "params": dict(x=0, y=0, width=10, height=10),
+    })
+    assert not reply["ok"]
+    assert reply["error"]["details"]["outcome"] == "unknown"
+    assert reply["error"]["details"]["last_action_unknown"] is True
 
 
 @pytest.mark.parametrize("middle", [

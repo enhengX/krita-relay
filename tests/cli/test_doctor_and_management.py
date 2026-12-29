@@ -12,6 +12,9 @@ from krita_relay.version import __version__
 from socket_bridge import socket_bridge
 
 
+OLD_BRIDGE_VERSION = "0.1.0"
+
+
 def invoke(capsys, argv):
     code = main(argv)
     captured = capsys.readouterr()
@@ -154,9 +157,31 @@ def bridge_install(tmp_path, monkeypatch):
     return src, dest
 
 
+@pytest.mark.parametrize("local", ["notes", "nested", "edited", "desktop", "unrelated"])
+def test_install_bridge_keeps_and_reports_previous_files(bridge_install, local):
+    src, dest = bridge_install
+    if local != "unrelated":
+        write_bridge(dest, __version__)
+    relative = {"nested": "krita_relay_bridge/ops/local.txt",
+                "edited": "krita_relay_bridge/plugin.py",
+                "desktop": "krita_relay_bridge.desktop"}.get(local, "krita_relay_bridge/local-notes.txt")
+    previous = dest / relative
+    previous.parent.mkdir(parents=True, exist_ok=True)
+    previous.write_bytes(b"local changes")
+    result = installer.install_bridge()
+    assert result["installed"] and bridge_contents(dest) == bridge_contents(src)
+    archive, = dest.glob(".bridge-*.tar")
+    assert str(archive) in result["warnings"][0]
+    with tarfile.open(archive) as bundle:
+        assert bundle.extractfile(relative).read() == b"local changes"
+    # A clean reinstall must neither accumulate backups nor delete older ones.
+    assert not installer.install_bridge().get("warnings")
+    assert list(dest.glob(".bridge-*.tar")) == [archive]
+
+
 def test_install_bridge_cleans_partial_stage_before_replacement(bridge_install, monkeypatch):
     _, dest = bridge_install
-    write_bridge(dest, "0.4.0")
+    write_bridge(dest, OLD_BRIDGE_VERSION)
     old = bridge_contents(dest)
 
     def fail_copy(path, data):
@@ -173,7 +198,7 @@ def test_install_bridge_cleans_partial_stage_before_replacement(bridge_install, 
 def test_install_bridge_rolls_back_on_second_target_failure(bridge_install, monkeypatch, upgrade):
     _, dest = bridge_install
     if upgrade:
-        write_bridge(dest, "0.4.0")
+        write_bridge(dest, OLD_BRIDGE_VERSION)
         old = bridge_contents(dest)
 
     real_replace = os.replace
@@ -198,7 +223,7 @@ def test_install_bridge_rolls_back_on_second_target_failure(bridge_install, monk
 @pytest.mark.parametrize("blocked", ["desktop", "directory"])
 def test_install_bridge_restores_both_targets_even_when_rollback_cleanup_fails(bridge_install, monkeypatch, blocked):
     _, dest = bridge_install
-    write_bridge(dest, "0.4.0")
+    write_bridge(dest, OLD_BRIDGE_VERSION)
     old = bridge_contents(dest)
     replace = os.replace
 
@@ -228,7 +253,7 @@ def test_install_bridge_restores_both_targets_even_when_rollback_cleanup_fails(b
 @pytest.mark.parametrize("backup", ["desktop", "directory"])
 def test_install_bridge_cleanup_failure_preserves_upgrade_and_allows_retry(bridge_install, monkeypatch, backup):
     src, dest = bridge_install
-    write_bridge(dest, "0.4.0")
+    write_bridge(dest, OLD_BRIDGE_VERSION)
     old = bridge_contents(dest)
     unlink = os.unlink
 
@@ -252,9 +277,9 @@ def test_install_bridge_cleanup_failure_preserves_upgrade_and_allows_retry(bridg
     else:
         assert (remaining / "version.py").read_bytes() == old["krita_relay_bridge/version.py"]
 
-    write_bridge(src, "0.6.0")
+    write_bridge(src, "0.2.0")
     result = installer.install_bridge()
-    assert result["installed"] and not result.get("warnings")
+    assert result["installed"] and "Previous files differed" in result["warnings"][0]
     assert bridge_contents(dest) == bridge_contents(src)
     assert list(dest.glob(".*.bak-*")) == [remaining]
 
@@ -262,7 +287,7 @@ def test_install_bridge_cleanup_failure_preserves_upgrade_and_allows_retry(bridg
 
 def test_partial_directory_cleanup_retains_recoverable_backup(bridge_install, monkeypatch):
     src, dest = bridge_install
-    write_bridge(dest, "0.4.0")
+    write_bridge(dest, OLD_BRIDGE_VERSION)
     (dest / installer.NAMES[0] / "plugin.py").write_bytes(b"older code")
     old = {path.relative_to(dest).as_posix(): path.read_bytes() for path in dest.rglob("*") if path.is_file()}
 
@@ -282,7 +307,7 @@ def test_partial_directory_cleanup_retains_recoverable_backup(bridge_install, mo
 
 @pytest.mark.parametrize("disk_version,expect_fragment", [
     (None, "krita-relay bridge install"),
-    ("0.4.0", "differs from CLI"),
+    (OLD_BRIDGE_VERSION, "differs from CLI"),
     (__version__, "Python Plugin Manager"),
 ])
 def test_doctor_disconnected_reports_bridge_install_state(runtime_env, capsys, disk_version, expect_fragment):
@@ -603,7 +628,7 @@ def test_install_skill_short_file_path_and_backup_recovery_messages(tmp_path, mo
 
 def test_install_respects_pre_swap_timeout(bridge_install, tmp_path):
     _, dest = bridge_install
-    write_bridge(dest, "0.4.0")
+    write_bridge(dest, OLD_BRIDGE_VERSION)
     old = bridge_contents(dest)
     with pytest.raises(protocol.OpError) as err:
         installer.install_bridge(deadline_mono=0.0)
@@ -677,7 +702,7 @@ def test_doctor_unreadable_bridge_directory_reports_unknown_installation(runtime
     assert unreadable["error"]["details"]["bridge_install"]["error"]
 
 
-@pytest.mark.parametrize("disk_version,proto", [(None, None), ("0.4.0", 4), (__version__, 4)])
+@pytest.mark.parametrize("disk_version,proto", [(None, None), (OLD_BRIDGE_VERSION, 4), (__version__, 4)])
 def test_doctor_protocol_mismatch_without_matching_bridge_suggests_install(runtime_env, capsys, disk_version, proto):
     if disk_version is not None:
         write_bridge(installer.pykrita_dir(), disk_version, protocol_version=proto)
@@ -719,3 +744,97 @@ def test_skill_install_help_omits_default_none(capsys):
     assert main(["skill", "install", "--help"]) == 0
     help_text = capsys.readouterr().out
     assert "(default: None)" not in help_text
+
+
+def test_doctor_surfaces_modal_open_and_host_capabilities(runtime_env, capsys):
+    caps = {
+        "available": ["undo_actions", "document_export"],
+        "missing": ["mirror_actions"],
+        "unchecked": [{"name": "history_dock", "reason": "no_open_document"}],
+        "note": "Method presence does not guarantee every runtime overload works.",
+    }
+    status_calls = []
+
+    def handler(request, _):
+        if request["op"] == "hello":
+            return {"protocol_version": 1, "plugin_version": __version__}
+        status_calls.append(request["params"])
+        return {"protocol_version": 1, "plugin_version": __version__, "modal_open": True, "host_capabilities": caps}
+
+    with socket_bridge(protocol.config_dir(), handler):
+        code, envelope = invoke(capsys, ["doctor"])
+    assert status_calls == [{"include_capabilities": True}]
+    assert code == 0 and envelope["ok"] is True
+    res = envelope["result"]
+    assert res["modal_open"] is True
+    assert res["host_capabilities"] == caps
+    assert any("modal dialog" in w.lower() for w in res["warnings"])
+    assert any("mirror_actions" in w for w in res["warnings"])
+
+
+def test_doctor_reports_busy_modal_without_misclassifying_as_disconnected(runtime_env, capsys):
+    def handler(request, conn):
+        if request["op"] == "hello":
+            return {"protocol_version": 1, "plugin_version": __version__}
+        conn.sendall(protocol.encode(protocol.failure(
+            request["id"], protocol.BUSY, "modal open",
+            details={"outcome": "not_applied", "phase": "modal_guard", "reason": "modal_open"},
+        )))
+        return None
+
+    with socket_bridge(protocol.config_dir(), handler):
+        code, envelope = invoke(capsys, ["doctor"])
+    assert code == 1 and envelope["ok"] is False
+    error = envelope["error"]
+    assert error["code"] == protocol.BUSY
+    assert error["details"]["bridge_connected"] is True
+    assert error["details"]["modal_open"] is True
+    assert error["details"]["reason"] == "modal_open"
+    assert "modal dialog" in error["message"].lower()
+
+
+def test_doctor_handles_malformed_missing_capabilities_and_cli_preserves_busy_reason(runtime_env, capsys):
+    from krita_relay import kernel, ops_client
+
+    def bad_caps_handler(request, _):
+        if request["op"] == "hello":
+            return {"protocol_version": 1, "plugin_version": __version__}
+        return {"protocol_version": 1, "plugin_version": __version__,
+                "host_capabilities": {"available": [], "missing": [123], "unchecked": []}}
+
+    with socket_bridge(protocol.config_dir(), bad_caps_handler):
+        code, envelope = invoke(capsys, ["doctor"])
+    assert code == 0 and envelope["ok"] is True
+
+    # OpsClient.call preserves reason="queue_full" when hello fails before business send.
+    class _FakeConnectClient(ops_client.OpsClient):
+        def _connect(self):
+            raise protocol.OpError(
+                protocol.BUSY, "queue_full",
+                details=protocol.write_details({"outcome": "not_applied", "phase": "queue", "reason": "queue_full"}),
+            )
+
+    with pytest.raises(protocol.OpError) as err:
+        _FakeConnectClient("req", protocol.monotonic() + 5).call("doc.crop", {"document_id": None})
+    assert err.value.details["outcome"] == "not_applied"
+    assert err.value.details["reason"] == "queue_full"
+
+    # kernel._batch preserves reason="modal_open" when step-1 doc.info fails.
+    class _ModalBridge:
+        last_write = None
+
+        def handshake(self):
+            return {"features": ["source_guard_v1", "local_recolor_v2", "recolor_export_v1"]}
+
+        def call(self, op, params=None):
+            raise protocol.OpError(
+                protocol.BUSY, "modal open",
+                details=protocol.write_details({"outcome": "not_applied", "phase": "modal_guard", "reason": "modal_open"}),
+            )
+
+    steps = [{"domain": "file", "command": "+export", "layer": None, "params": {"path": "/abs/out.png"}}]
+    with pytest.raises(protocol.OpError) as batch_err:
+        kernel.execute("cli", "batch", {"steps": steps}, request_id="r", deadline_mono=protocol.monotonic() + 5,
+                       config=runtime_env, options={}, client=_ModalBridge())
+    assert batch_err.value.details["failed_effect"]["outcome"] == "not_applied"
+    assert batch_err.value.details["failed_effect"]["reason"] == "modal_open"

@@ -81,6 +81,33 @@ def _layer_dock(model):
                            children=lambda: [object(), model])
 
 
+@pytest.mark.parametrize("change", ["replace_model", "switch_view", "detached", "missing_slot", "deleted"])
+def test_layer_flush_rechecks_view_and_uses_only_a_live_model_after_sync(change):
+    doc = FakeDocument()
+    app = single_document(doc)
+    window = app.windows()[0]
+    target = window.activeView()
+    old, current = KisNodeModel(window, []), KisNodeModel(window, [])
+    flushed = []
+    old.rowCount = lambda: 1
+    old.processUpdateQueue = lambda: pytest.fail("used the model from before synchronization")
+    current.rowCount = lambda: 0 if change == "detached" else 1
+    if change != "missing_slot":
+        current.processUpdateQueue = lambda: flushed.append(current)
+    window.dockers = lambda: [_layer_dock(old)]
+
+    def synchronize():
+        window.dockers = lambda: [_layer_dock(current)]
+        if change == "switch_view":
+            window.addView(doc)
+        if change == "deleted":
+            raise RuntimeError("wrapped object was deleted")
+
+    doc.activeNode = synchronize
+    undo.flush_layer_updates(app, doc, target)
+    assert flushed == ([current] if change == "replace_model" else [])
+
+
 def test_active_layer_uses_fresh_dock_model_and_preserves_activation_order(monkeypatch):
     layer = FakeNode("Only")
     doc = FakeDocument(layers=[layer], active_node=layer)
@@ -177,6 +204,11 @@ def test_each_step_waits_for_completion_then_processes_events(direction):
     app = single_document(doc, stack)
     if direction == "redo":
         stack.done, stack.undone = [], ["Monochrome", "Crop"]
+    window = FakeLayerWindow([FakeView(doc)], [])
+    app._windows = [window]
+    window.model.rowCount = lambda: 1
+    window.model.processUpdateQueue = lambda: trace.append("flush")
+    doc.activeNode = lambda: trace.append("sync") if trace else None
     action = app.actions[f"edit_{direction}"]
     trigger = action.trigger
 
@@ -190,7 +222,50 @@ def test_each_step_waits_for_completion_then_processes_events(direction):
                     plugin_version="0.1.0", process_events=lambda: trace.append("events"))
     result = build_ops(ctx)[f"undo.{direction}"]({"steps": 2})
     assert result["performed"] == 2
-    assert trace == ["wait", "trigger", "wait", "events", "trigger", "wait", "events"]
+    assert trace == ["wait"] + ["trigger", "wait", "events", "sync", "flush"] * 2
+
+
+@pytest.mark.parametrize("direction", ["undo", "redo"])
+def test_history_flushes_a_failed_trigger_before_restoring_the_previous_view(direction):
+    doc, other = FakeDocument("target"), FakeDocument("front")
+    app = single_document(doc, FakeUndoStack(["Mirror"]))
+    if direction == "redo":
+        doc.stack.done, doc.stack.undone = [], ["Mirror"]
+    app.docs.append(other)
+    window = FakeLayerWindow([FakeView(other), FakeView(doc)], [])
+    app._windows = [window]
+    observed = []
+    window.model.rowCount = lambda: 1
+    window.model.processUpdateQueue = lambda: observed.append(app.activeDocument())
+    action = app.action(f"edit_{direction}")
+    trigger = action.trigger
+
+    def fail_after_trigger():
+        trigger()
+        raise RuntimeError("failed after native action")
+
+    action.trigger = fail_after_trigger
+    with pytest.raises(RuntimeError, match="failed after native action"):
+        make_ops(app)[f"undo.{direction}"]({"document_id": "target"})
+    assert observed == [doc] and app.activeDocument() is other
+
+
+def test_history_rechecks_target_after_node_synchronization():
+    doc, other = FakeDocument(), FakeDocument("other")
+    app = single_document(doc, FakeUndoStack(["Crop", "Mirror"]))
+    window = app.windows()[0]
+    app.docs.append(other)
+
+    def switch_after_undo():
+        if doc.stack.undone:
+            window.addView(other)
+
+    doc.activeNode = switch_after_undo
+    ctx = make_context(app)
+    with pytest.raises(OpError, match="0 confirmed step.*unknown"):
+        build_ops(ctx)["undo.undo"]({"steps": 2})
+    assert doc.stack.undone == ["Mirror"] and not other.calls
+    assert ctx.documents.history.for_document(ctx.documents.id_for(doc)).unknown_undo
 
 
 def test_undo_stops_when_history_is_exhausted():

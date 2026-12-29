@@ -13,7 +13,7 @@ krita-relay canvas +analyze --doc "$doc" --region '{"x":40,"y":20,"width":200,"h
 ```
 
 - Sampling returns native `rgba` and an 8-bit `color` rounded to #RRGGBB.
-- Finding returns the largest 8-connected patches first. Each `matches` entry gives a pixel count and a bounding `rect` in document coordinates. A rectangle may also enclose unrelated patches. Check ambiguous matches before editing.
+- Finding returns the largest 8-connected patches first. Each `matches` entry gives a pixel count, a bounding `rect`, and a guaranteed-matching `sample_point` (`{x, y}` in document coordinates) inside that patch. A rectangle may also enclose unrelated patches. Check ambiguous matches before editing.
 - Analysis returns frequent colors, nontransparent coverage, and grayscale mean and standard deviation on a 0–255 scale. Finding and analysis both accept `--region` and exclude fully transparent pixels.
 
 ## Edit a paint layer
@@ -41,6 +41,8 @@ krita-relay adjust +replace-color --doc "$doc" --source-color '#2266FF' --target
 
 ### Enhance or keep selected colors
 
+`+enhance`, `+keep-color`, `+remove-background` and `+line-art` all require `source_guard_v1`. Update the Bridge and restart Krita if support is missing. On `STALE_SOURCE`, inspect the source and any created layers before planning another edit.
+
 ```bash
 krita-relay adjust +enhance --doc "$doc" --mode backlight
 krita-relay adjust +keep-color --doc "$doc" --use-selection
@@ -61,6 +63,19 @@ krita-relay layer +line-art --doc "$doc" --paper 245
 Background removal clears matching pixels connected to the edges and preserves enclosed areas. For dark strokes on light paper, `+line-art` makes black ink and clears paper even inside outlines. Lower the brightness threshold for darker paper.
 
 When the original would show through a new layer, an undoable transparency mask hides the affected area of the source. Lower layers can still show through. Inspect with `krita-relay canvas +view --doc "$doc" --backdrop checker` and export PNG. Keep the original if hidden RGB values matter. Krita may zero them in fully transparent pixels on export.
+
+## Verify changes
+
+Capture a native-pixel snapshot before editing and compare after editing to catch unintended changes outside the target region or unexpected alpha edits. With `--preserve-alpha`, even a one-unit change in alpha fails the check and `--threshold` applies only to RGB. Snapshots stay in the private cache (up to 4 snapshots, 256 MiB total, 10-minute TTL) and compare composite against composite or layer against the same layer UUID.
+
+```bash
+krita-relay canvas +snapshot --doc "$doc"
+krita-relay canvas +diff --doc "$doc" --before 0123456789abcdef0123456789abcdef --allow-rect '{"x":40,"y":370,"width":390,"height":220}' --preserve-alpha
+```
+
+- Replace `0123456789abcdef0123456789abcdef` with the `snapshot_id` returned by `+snapshot`.
+- Only a full-canvas composite snapshot can prove `outside_pixels: 0` across the whole image. A partial `--region` or single-layer snapshot reports `full_canvas: false` and `verdict: "partial"` (with `outside_pixels: null`) when constraints are set and no violation was seen inside the checked region.
+- `verdict` is `unchanged`, `pass`, `partial` or `fail`. A `fail` or `partial` result blocks a subsequent export in the same batch with `failed_effect.phase=check_diff` and never clears `composite_check_required`. Add `--diff-preview` to write a highlighted PNG to the private views cache. KritaRelay never undoes automatically.
 
 ## Add a grayscale filter mask
 

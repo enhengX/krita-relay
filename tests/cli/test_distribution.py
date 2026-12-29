@@ -26,6 +26,8 @@ COMMAND_DRY_RUNS = (
     ("canvas", "+sample-color", "--x", "1", "--y", "2"),
     ("canvas", "+find-color", "--color", "#990000"),
     ("canvas", "+analyze"),
+    ("canvas", "+snapshot"),
+    ("canvas", "+diff", "--before", "0" * 32, "--preserve-alpha"),
     ("layer", "+fill", "--color", "#12345678", "--position", "bottom"),
     ("layer", "+import", "--path", "/tmp/input.png"),
     ("adjust", "+monochrome", "--ignore-selection"),
@@ -46,6 +48,7 @@ COMMAND_DRY_RUNS = (
     ("annotate", "+shape", "--kind", "rect", "--rect", '{"x":0,"y":0,"width":20,"height":10}'),
     ("file", "+open", "--path", "/tmp/input.png"),
     ("file", "+export", "--path", "/tmp/output.png", "--overwrite", "--fast-png"),
+    ("file", "+save-copy", "--path", "/tmp/copy.kra"),
     ("skill", "install", "--dest", "/tmp/skills"),
 )
 LOCAL_FILES = (
@@ -179,7 +182,7 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
     assert run([executable, "--version"], cwd=tmp_path, env=env).strip() == PLUGIN_VERSION
     assert "Control Krita" in run([executable, "--help"], cwd=tmp_path, env=env)
     schema = json.loads(run([executable, "schema"], cwd=tmp_path, env=env))
-    assert len(schema["result"]["commands"]) == 34
+    assert len(schema["result"]["commands"]) == 37
     batch = json.loads(run([executable, "batch", "--steps", '[{"domain":"canvas","command":"+analyze"}]',
                             "--dry-run"], cwd=tmp_path, env=env))
     assert batch["result"]["request"]["params"]["steps"][0]["params"]["limit"] == 5

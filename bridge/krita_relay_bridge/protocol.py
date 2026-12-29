@@ -19,7 +19,7 @@ MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 WRITE_OPS = frozenset({
     "doc.crop", "doc.resize_canvas", "doc.scale", "doc.rotate", "doc.mirror",
     "filter.create_mask", "node.create", "node.create_patch", "undo.undo", "undo.redo", "fill.create",
-    "doc.open", "doc.export", "annotate.render",
+    "doc.open", "doc.export", "doc.save_copy", "annotate.render",
 })
 WIRE_OPS = WRITE_OPS | {"hello", "status", "doc.info", "doc.render", "node.read_pixels", "undo.state"}
 KRITA_NOT_CONNECTED = "KRITA_NOT_CONNECTED"
@@ -33,6 +33,7 @@ UNSUPPORTED_OPERATION = "UNSUPPORTED_OPERATION"
 OPERATION_FAILED = "OPERATION_FAILED"
 TIMEOUT = "TIMEOUT"
 STALE_SOURCE = "STALE_SOURCE"
+_DETAIL_REASONS = frozenset({"modal_open", "queue_full"})
 
 
 class OpError(Exception):
@@ -64,9 +65,13 @@ def write_details(raw, *, fallback="unknown", phase="execute", document_id=None)
         phase = label
     doc = next((v for v in (d.get("document_id"), document_id)
                 if isinstance(v, str) and DOCUMENT_ID.fullmatch(v)), None)
-    return dict(outcome=outcome, phase=phase, document_id=doc, created_uuids=list(ids),
-                confirmed_undo_steps=steps, last_action_unknown=pending,
-                undo_steps_unknown=unavailable)
+    details = dict(outcome=outcome, phase=phase, document_id=doc, created_uuids=list(ids),
+                   confirmed_undo_steps=steps, last_action_unknown=pending,
+                   undo_steps_unknown=unavailable)
+    reason = d.get("reason")
+    if isinstance(reason, str) and reason in _DETAIL_REASONS:
+        details["reason"] = reason
+    return details
 
 
 def _expand_path(raw) -> Path:
