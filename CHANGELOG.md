@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed a Krita 5.3.5 crash when closing a document immediately after `geometry +orient --flip`. The Bridge now delivers pending node changes and flushes the active layer model before returning.
 - Save-copy keeps relative file-layer links valid after publication and checks the original path and unsaved state even if the exporter raises. PNG and JPEG exports must decode successfully before publication.
 - Before publishing a KRA copy, the Bridge compares raw paint and mask pixels on the current frame, including hidden layers, and confirms that Krita closed the temporary verification document.
 - A disabled flip action leaves the selection and redo history intact. Image import failures during decoding, conversion or resizing preserve completed batch results and confirmed undo counts.

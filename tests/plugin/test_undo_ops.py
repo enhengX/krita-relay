@@ -81,6 +81,33 @@ def _layer_dock(model):
                            children=lambda: [object(), model])
 
 
+@pytest.mark.parametrize("change", ["replace_model", "switch_view", "detached", "missing_slot", "deleted"])
+def test_layer_flush_rechecks_view_and_uses_only_a_live_model_after_sync(change):
+    doc = FakeDocument()
+    app = single_document(doc)
+    window = app.windows()[0]
+    target = window.activeView()
+    old, current = KisNodeModel(window, []), KisNodeModel(window, [])
+    flushed = []
+    old.rowCount = lambda: 1
+    old.processUpdateQueue = lambda: pytest.fail("used the model from before synchronization")
+    current.rowCount = lambda: 0 if change == "detached" else 1
+    if change != "missing_slot":
+        current.processUpdateQueue = lambda: flushed.append(current)
+    window.dockers = lambda: [_layer_dock(old)]
+
+    def synchronize():
+        window.dockers = lambda: [_layer_dock(current)]
+        if change == "switch_view":
+            window.addView(doc)
+        if change == "deleted":
+            raise RuntimeError("wrapped object was deleted")
+
+    doc.activeNode = synchronize
+    undo.flush_layer_updates(app, doc, target)
+    assert flushed == ([current] if change == "replace_model" else [])
+
+
 def test_active_layer_uses_fresh_dock_model_and_preserves_activation_order(monkeypatch):
     layer = FakeNode("Only")
     doc = FakeDocument(layers=[layer], active_node=layer)

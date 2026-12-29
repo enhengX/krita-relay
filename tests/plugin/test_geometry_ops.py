@@ -8,7 +8,7 @@ from krita_relay_bridge import protocol
 from krita_relay_bridge.dispatch import OpError
 from krita_relay_bridge.ops import build_ops
 
-from .fakes import (FakeAction, FakeSelection, FakeApp, FakeDocument, FakeUndoStack,
+from .fakes import (FakeAction, FakeSelection, FakeApp, FakeDocument, FakeLayerWindow, FakeUndoStack,
                     FakeView, FakeWindow, make_context, make_ops, single_document)
 
 
@@ -125,6 +125,47 @@ def test_rotate_passes_radians_and_reports_new_size():
     result = ops["doc.rotate"]({"degrees": 90})
     assert doc.calls == [("rotateImage", pytest.approx(math.pi / 2))]
     assert (result["width"], result["height"]) == (300, 400)
+
+
+@pytest.mark.parametrize("mode", ["plain", "selection", "rejected"])
+def test_mirror_drains_layer_updates_before_view_restore_or_immediate_close(monkeypatch, mode):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=FakeSelection))
+    selection = None if mode == "plain" else FakeSelection(1, 2, 3, 2)
+    doc, other = FakeDocument(selection=selection), FakeDocument("front")
+    app = single_document(doc)
+    window = FakeLayerWindow([FakeView(doc)], [])
+    app._windows = [window]
+    front = window.addView(other)
+    app.docs.append(other)
+    synchronized, flushed = [], []
+
+    def active_node():
+        # libkis exposes queued node changes to the model at this point.
+        synchronized[:] = doc.stack.done
+        return None
+
+    def flush():
+        current = doc.selection()
+        flushed.append((window.activeView().document(), current.x() if current else None, synchronized.copy()))
+
+    doc.activeNode = active_node
+    window.model.rowCount = lambda: 1
+    window.model.processUpdateQueue = flush
+    app.actions["mirrorAllNodesX"] = FakeAction(
+        lambda: mode != "rejected" or doc.selection() is not None, lambda: "Mirror",
+        lambda: doc.did("Mirror Layers", "mirror"))
+    ctx = make_context(app)
+    mirror = build_ops(ctx)["doc.mirror"]
+    params = {"document_id": ctx.documents.id_for(doc), "axis": "horizontal"}
+    if mode == "rejected":
+        with pytest.raises(OpError, match="unavailable"):
+            mirror(params)
+        assert flushed == [(doc, 1, ["", ""])]
+    else:
+        result = mirror(params)
+        assert result["undo_steps"] == (3 if selection else 1)
+        assert flushed == [(doc, 36, ["", "Mirror Layers", ""]) if selection else (doc, None, ["Mirror Layers"])]
+    assert window.activeView() is front
 
 
 def test_mirror_brings_target_view_to_front_then_restores():

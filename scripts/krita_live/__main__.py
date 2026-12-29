@@ -15,7 +15,7 @@ from .stress import stress, _verify_png
 # Sample a broad blue band in the art and gold foliage in the photograph.
 COLORS = {"anime": "#0099FF", "layers": "#0099FF", "large": "#0099FF",
           "portrait": "#0077FF", "impasto": "#0088FF", "photo": "#FFAA00"}
-SCENES = ("smoke", "narrow", "anime", "portrait", "impasto", "photo", "soft", "layers", "complex", "large")
+SCENES = ("smoke", "narrow", "anime", "portrait", "impasto", "photo", "soft", "layers", "complex", "large", "flip-close")
 
 
 def inputs(cases):
@@ -101,6 +101,27 @@ def sample_layers(client, start):
     return ms
 
 
+def flip_close(client):
+    """Close on the first probe turn after the flip, before Krita's layer timer fires."""
+    checks = []
+    for fixture in ("soft", "smoke"):
+        for axis in ("horizontal", "vertical"):
+            start = client.new(fixture, 256)
+            try:
+                selected = fixture == "soft"
+                require(bool(start["selection_sha"]) == selected, "Unexpected selection state")
+                result, ms = client.call("geometry", "+orient", "--flip", axis)
+            finally:
+                # No inspection or delay here. The close acknowledgement comes
+                # after the native timer has had a chance to run.
+                client.close()
+            require(result["undo_steps"] == (3 if selected else 1), "Unexpected flip history")
+            checks.append(dict(axis=axis, selection=selected, edit_ms=ms))
+    record = dict(case="flip-close", checks=checks)
+    client.record(record)
+    return record
+
+
 def scene(client, case):
     size = 8192 if case == "large" else 256 if case in ("smoke", "narrow") else 4096
     start = client.new(case, size)
@@ -162,11 +183,15 @@ def main(argv=None):
     with portable_krita(args.portable, run, Path(__file__).with_name("probe.py")) as host:
         try:
             summary["fixtures"] = stage_fixtures(args.fixtures, run, names)
-            client = Client(host, cold=True)
+            client = Client(host, cold=cases[0] != "flip-close")
             summary["pid"] = host.pid
             for case in cases:
                 print(f"Running {case}", flush=True)
-                if case == "stress":
+                if case == "flip-close":
+                    # A separate CLI process can take longer to exit than the timer interval.
+                    client.cold = False
+                    summary["scenes"].append(flip_close(client))
+                elif case == "stress":
                     client.cold = False
                     summary["stress"] = stress(client, args.cycles, args.size)
                     summary["stress"]["private_bytes"]["after_close"] = client.memory()

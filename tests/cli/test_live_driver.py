@@ -130,6 +130,41 @@ def test_driver_reports_only_verified_scenes_and_closes_documents(host, monkeypa
         assert result["export_ms"] == 3 and result["changed"] == 256**2
 
 
+@pytest.mark.parametrize("crash", [False, True])
+def test_flip_close_driver_requires_a_live_host_after_every_flip(host, monkeypatch, crash):
+    calls, records = [], []
+
+    def new(case, size):
+        assert size == 256
+        calls.append(case)
+        return {"selection_sha": "weights" if case == "soft" else None}
+
+    def flip(*args):
+        assert not client.cold and args[:3] == ("geometry", "+orient", "--flip")
+        steps = 3 if calls[-1] == "soft" else 1
+        calls.append(args[3])
+        return {"undo_steps": steps}, 10
+
+    def close():
+        calls.append("close")
+        if crash:
+            raise RuntimeError("Krita exited before responding")
+
+    client = SimpleNamespace(new=new, call=flip, close=close, record=records.append)
+    monkeypatch.setattr(driver, "portable_krita", lambda *args: nullcontext(host))
+    monkeypatch.setattr(driver, "Client", lambda host, cold: client)
+    with pytest.raises(RuntimeError, match="Krita exited") if crash else nullcontext():
+        driver.main(["--portable", "unused", "--output", str(host.run), "--only", "flip-close"])
+    summary = json.loads((host.run / "summary.json").read_bytes())
+    assert summary["passed"] is (not crash) and summary["scenes"] == records
+    if crash:
+        assert calls == ["soft", "horizontal", "close"] and not records
+    else:
+        assert calls == [step for case in ("soft", "smoke") for axis in ("horizontal", "vertical")
+                         for step in (case, axis, "close")]
+        assert len(records[0]["checks"]) == 4
+
+
 @pytest.mark.parametrize("limit", [None, 1.25, 2.0])
 def test_stress_growth_limit_includes_equality(limit):
     report = {"private_bytes": {"slope_per_cycle": 1.25 * 1024**2}}

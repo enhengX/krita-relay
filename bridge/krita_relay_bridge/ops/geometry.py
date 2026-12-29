@@ -10,7 +10,8 @@ from .common import edit_without_selection, write_result
 from .outcomes import WriteEffect, confirmed_command, read_history
 from .selection import selection_default_pixel
 from .source_guard import finish_geometry_checks, prepare_geometry_checks
-from .undo import active_target_view, check_deadline, document_in_front, native_history, sync_active_view
+from .undo import (active_target_view, check_deadline, document_in_front, flush_layer_updates,
+                   native_history, sync_active_view)
 
 LIMIT = 100_000  # upper bound on dimensions and offsets to reject bogus inputs
 MAX_PIXELS = 64 * 1024 * 1024
@@ -219,7 +220,13 @@ def ops(ctx) -> dict:
                         raise OpError(protocol.OPERATION_FAILED, f"Krita failed to mirror the document: {error}") from error
                     raise
 
-            if selection is None:
+            try:
+                if selection is not None:
+                    saved = selection.duplicate()
+                    flipped = _mirrored_selection(doc, axis, selection, saved, default)
+                    with WriteEffect(doc_id):
+                        check_deadline(deadline_mono, doc_id, 0)
+                    return edit_without_selection(ctx, doc_id, doc, saved, flipped, mirror_target)
                 try:
                     mirror_target()
                     return write_result(ctx, doc_id, doc, 1)
@@ -227,11 +234,8 @@ def ops(ctx) -> dict:
                     raise
                 except Exception as error:
                     raise unknown_mirror(doc_id, error) from error
-            saved = selection.duplicate()
-            flipped = _mirrored_selection(doc, axis, selection, saved, default)
-            with WriteEffect(doc_id):
-                check_deadline(deadline_mono, doc_id, 0)
-            return edit_without_selection(ctx, doc_id, doc, saved, flipped, mirror_target)
+            finally:
+                flush_layer_updates(app, doc, view)
 
     def unknown_mirror(doc_id, error):
         ctx.documents.history.for_document(doc_id).mark_unknown()
