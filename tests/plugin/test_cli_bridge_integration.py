@@ -111,15 +111,34 @@ def edit_document(monkeypatch, tmp_path, capsys):
     return doc, layer, run
 
 
-def test_import_scale_overflow_keeps_the_successful_batch_prefix(edit_document, capsys, tmp_path):
+@pytest.mark.parametrize("failure", ["scale_overflow", "decode_memory", "convert_memory", "resize_memory", "resize_cv"])
+def test_import_failure_keeps_the_successful_batch_prefix(edit_document, capsys, tmp_path, monkeypatch, failure):
+    import cv2
+    from krita_relay.imaging import pixels
+
     doc, layer, _ = edit_document
     image = tmp_path / "pair.ppm"
     image.write_bytes(b"P6\n2 1\n255\n" + bytes(6))
+
+    def fail(*args, **kwargs):
+        if failure == "resize_cv":
+            raise cv2.error("internal resize error")
+        raise MemoryError("allocation failed")
+
+    if failure == "decode_memory":
+        monkeypatch.setattr(cv2, "imdecode", fail)
+    elif failure == "convert_memory":
+        monkeypatch.setattr(pixels, "from_cv_image", fail)
+    elif failure.startswith("resize"):
+        monkeypatch.setattr(cv2, "resize", fail)
+    scale = 1e308 if failure == "scale_overflow" else 1.5
     steps = [{"domain": "adjust", "command": "+monochrome"},
-             {"domain": "layer", "command": "+import", "params": {"path": str(image), "scale": 1e308}}]
+             {"domain": "layer", "command": "+import", "params": {"path": str(image), "scale": scale}},
+             {"domain": "geometry", "command": "+crop", "params": {"x": 0, "y": 0, "width": 2, "height": 2}}]
     assert app.main(["batch", "--steps", json.dumps(steps)]) == 1
     error = json.loads(capsys.readouterr().out)["error"]
-    assert error["code"] == protocol.INVALID_PARAMS
+    assert error["code"] == (protocol.INVALID_PARAMS if failure == "scale_overflow" else protocol.OPERATION_FAILED)
+    assert doc.rootNode().childNodes() == [layer] and doc.width() == doc.height() == 8
     details = error["details"]
     assert details["failed_step"] == 2 and len(layer.childNodes()) == 1
     assert details["completed"] == len(details["results"]) == details["confirmed_undo_steps"] == 1

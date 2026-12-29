@@ -15,10 +15,19 @@ from .undo import active_target_view, check_deadline, native_history, top_comman
 
 SRGB_PROFILE = "sRGB-elle-V2-srgbtrc.icc"
 BYTES_PER_CHANNEL = {"U8": 1, "U16": 2, "F16": 2, "F32": 4}
+MODEL_CHANNELS = {"RGBA": 4, "XYZA": 4, "LABA": 4, "YCbCrA": 4, "CMYKA": 5, "GRAYA": 2, "ALPHA": 1, "A": 1}
+PIXEL_MASKS = ("transparencymask", "filtermask", "selectionmask")
 CHANNEL_ORDER = {"U8": "BGRA", "U16": "BGRA", "F16": "RGBA", "F32": "RGBA"}
 MAX_PIXELS = 64 * 1024 * 1024
 MAX_PIXEL_BYTES = 256 * 1024 * 1024
 READABLE_LAYER_TYPES = ("paintlayer", "grouplayer", "clonelayer", "filllayer")
+
+
+def native_pixel_size(model, depth):
+    try:
+        return MODEL_CHANNELS[model] * BYTES_PER_CHANNEL[depth]
+    except KeyError:
+        raise OpError(protocol.UNSUPPORTED_OPERATION, f"Unsupported native {model}/{depth} pixels") from None
 
 
 def pixel_format(doc) -> dict:

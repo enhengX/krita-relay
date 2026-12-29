@@ -187,8 +187,16 @@ def ops(ctx) -> dict:
                 raise OpError(protocol.INVALID_PARAMS, "mirror needs a selection with default 0 or 255 and at most 64 Mi pixels")
         with document_in_front(app, doc, ctx.process_events, sync_current=True):
             view = active_target_view(app, doc)
-            if view is None or app.action(action) is None:
-                raise OpError(protocol.OPERATION_FAILED, f"document {doc_id}: Krita action {action} is unavailable")
+
+            def require_action():
+                native_action = app.action(action)
+                if view is None or native_action is None or not native_action.isEnabled():
+                    raise OpError(protocol.OPERATION_FAILED, f"document {doc_id}: Krita action {action} is unavailable")
+                return native_action
+
+            # Even clearing and restoring a selection destroys native redo.
+            with WriteEffect(doc_id):
+                require_action()
 
             def mirror_target():
                 ctx.process_events()
@@ -196,9 +204,7 @@ def ops(ctx) -> dict:
                     raise OpError(protocol.OPERATION_FAILED,
                                   f"document {doc_id}: the target view changed before mirror; observe the fixed target")
                 before = native_history(app, doc)
-                native_action = app.action(action)
-                if native_action is None or not native_action.isEnabled():
-                    raise OpError(protocol.OPERATION_FAILED, f"document {doc_id}: Krita action {action} is unavailable")
+                native_action = require_action()
                 if selection is None:
                     with WriteEffect(doc_id):
                         check_deadline(deadline_mono, doc_id, 0)

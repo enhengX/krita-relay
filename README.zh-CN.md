@@ -100,6 +100,8 @@ Windows 默认插件目录为 `%APPDATA%\krita\pykrita`。若更改过资源目�
 
 要保留可编辑分层且不改动当前打开文档与撤销历史，可运行 `krita-relay file +save-copy --doc "$doc" --path "C:\Images\copy.kra"`。首版仅创建新文件（拒绝覆盖已有文件或源文件自身），会先暂存 `.kra` 并完成归档与无视图重开核验再原子发布，需插件支持 `save_copy_v1`。
 
+插件会对比图层树、合成图以及当前帧中绘画图层、透明度蒙版、滤镜蒙版和选区蒙版的原始像素，隐藏图层也在核验范围内。`layers_verified` 统计图层树中的节点数，包含蒙版。核验不覆盖每一帧动画或每个矢量对象。如果 Krita 无法关闭用于核验的临时文档，操作会报告 `close_save_copy`，目标路径保持不变。
+
 导出（含 `--overwrite` 覆盖模式）会先校验 PNG/JPEG 结构、解码暂存图像并核对画布尺寸，确认成功后再原子发布。批处理在换色后接着导出时，支持搭配 `geometry +crop` 和 `geometry +resize-canvas` 复核相关图层（需插件支持 `recolor_geometry_v1`）。`+scale` 和 `+orient` 请放在换色前，或在检查合成图后单独导出。
 
 `+enhance`、`+keep-color`、`+remove-background` 和 `+line-art` 需要插件支持 `source_guard_v1`。如果处理期间源图层发生变化，请先检查图层和已完成的操作，再决定是否重试。

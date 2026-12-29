@@ -100,6 +100,8 @@ For faster PNG export, use `krita-relay file +export --path /absolute/result.png
 
 To save an editable layered `.kra` copy without modifying the open document or its undo history, use `krita-relay file +save-copy --doc "$doc" --path /absolute/copy.kra`. It creates a new file only (refusing existing destinations and the source path), verifies the staged archive and a headless reopen before publishing, and requires `save_copy_v1`.
 
+The Bridge compares the layer tree, the composite, and the current frame’s raw paint, transparency mask, filter mask and selection mask pixels, including hidden layers. `layers_verified` counts tree entries, including masks. It does not certify every animation frame or vector object. If Krita cannot close the verification document, the operation reports `close_save_copy` and leaves the destination untouched.
+
 Exports (including `--overwrite`) check PNG/JPEG structure, decode the staged image and verify its dimensions before publishing. In batches that recolor and then export, `geometry +crop` and `geometry +resize-canvas` recheck the affected layers (requiring `recolor_geometry_v1`). Place `+scale` or `+orient` before recoloring, or export separately after inspecting the composite.
 
 `+enhance`, `+keep-color`, `+remove-background` and `+line-art` require `source_guard_v1`. If the source changes during processing, inspect the layer and any partial edits before trying again.

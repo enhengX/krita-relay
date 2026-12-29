@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Save-copy keeps relative file-layer links valid after publication and checks the original path and unsaved state even if the exporter raises. PNG and JPEG exports must decode successfully before publication.
+- Before publishing a KRA copy, the Bridge compares raw paint and mask pixels on the current frame, including hidden layers, and confirms that Krita closed the temporary verification document.
+- A disabled flip action leaves the selection and redo history intact. Image import failures during decoding, conversion or resizing preserve completed batch results and confirmed undo counts.
 - Geometry commands check the deadline immediately before editing. Crop, resize and scale stop the batch if Krita returns the wrong dimensions. Cropped-out recolor layers and masks retain their positions during export verification.
 - Enhancement, selective color, background removal and line art require `source_guard_v1` and recheck the source before applying results. `canvas +diff --preserve-alpha` checks alpha exactly even with a nonzero color tolerance.
 - Bridge installs retain a backup of changed or additional files and report its location.

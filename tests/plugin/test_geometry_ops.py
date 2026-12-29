@@ -228,16 +228,19 @@ def test_mirror_keeps_mounted_empty_selection_without_writing_empty_pixels(monke
 
 
 @pytest.mark.parametrize("case,code", [("missing", protocol.OPERATION_FAILED),
+                                       ("disabled", protocol.OPERATION_FAILED),
                                        ("size", protocol.INVALID_PARAMS),
                                        ("default", protocol.INVALID_PARAMS),
                                        ("view", protocol.OPERATION_FAILED)])
-def test_mirror_rejects_before_clearing_selection(case, code):
+def test_mirror_rejects_before_clearing_selection(case, code, monkeypatch):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=FakeSelection))
     sel = FakeSelection(0, 0, 8193 if case == "size" else 2, 8192 if case == "size" else 1,
                         default_pixel=127 if case == "default" else 0)
     doc = FakeDocument("target", selection=sel)
     app = single_document(doc)
+    doc.stack.undone.append("Artist stroke")
     if case != "missing":
-        app.actions["mirrorAllNodesY"] = FakeAction(lambda: True, lambda: "Mirror",
+        app.actions["mirrorAllNodesY"] = FakeAction(lambda: case != "disabled", lambda: "Mirror",
                                                    lambda: pytest.fail("unexpected mirror"))
     if case == "view":
         app._windows[0]._views.clear()
@@ -248,6 +251,10 @@ def test_mirror_rejects_before_clearing_selection(case, code):
     with pytest.raises(OpError) as error:
         build_ops(ctx)["doc.mirror"]({"document_id": doc_id, "axis": "vertical"})
     assert error.value.code == code and doc.selection() is sel and not doc.calls
+    assert doc.stack.done == [] and doc.stack.undone == ["Artist stroke"]
+    if case == "disabled":
+        assert error.value.details["outcome"] == "not_applied"
+        assert error.value.details["confirmed_undo_steps"] == 0
     assert not ctx.documents.history.for_document(doc_id).undo
 
 
@@ -317,7 +324,8 @@ def test_mirror_completion_failure_protects_selection_and_invalidates_only_targe
     assert not other_history.unknown_undo and len(other_history.undo) == 1
 
 
-def test_mirror_failure_restores_original_selection_and_records_both_writes(monkeypatch):
+@pytest.mark.parametrize("disabled_after_clear", [False, True])
+def test_mirror_failure_restores_original_selection_and_records_both_writes(monkeypatch, disabled_after_clear):
     monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=FakeSelection))
     selection = FakeSelection(-2, -1, 3, 2, default_pixel=255)
     selection.mask = b"\x10\x20\x30\x40\x50\x60"
@@ -325,12 +333,13 @@ def test_mirror_failure_restores_original_selection_and_records_both_writes(monk
     app = single_document(doc)
 
     def fail():
-        assert doc.selection() is None
+        assert doc.selection() is None and not disabled_after_clear
         raise RuntimeError("mirror rejected")
 
-    app.actions["mirrorAllNodesX"] = FakeAction(lambda: True, lambda: "Mirror", fail)
+    app.actions["mirrorAllNodesX"] = FakeAction(
+        lambda: not disabled_after_clear or doc.selection() is not None, lambda: "Mirror", fail)
     ctx = make_context(app)
-    with pytest.raises(OpError, match="mirror rejected") as error:
+    with pytest.raises(OpError, match="unavailable" if disabled_after_clear else "mirror rejected") as error:
         build_ops(ctx)["doc.mirror"]({"axis": "horizontal"})
     assert error.value.code == protocol.OPERATION_FAILED
     assert doc.selection()._v == selection._v and doc.selection().mask == selection.mask

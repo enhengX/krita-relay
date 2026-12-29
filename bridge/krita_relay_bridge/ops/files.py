@@ -14,14 +14,16 @@ import zlib
 from .. import protocol
 from ..dispatch import OpError
 from ..qt_compat import QImage
-from ..node_wrappers import child_nodes
+from ..node_wrappers import app_documents, child_nodes, mask_selection
 from .common import log, require_abs_path
 from .outcomes import WriteEffect
+from .pixels import PIXEL_MASKS, native_pixel_size
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _PNG_VALID_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
 _JPEG_SOF_MARKERS = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
 _VERIFY_CHUNK = 256 * 1024
+_PIXEL_CHUNK = 4 * 1024 * 1024
 
 
 def _destination_stat(path):
@@ -320,9 +322,60 @@ def _same_filesystem_path(source_name: str, target_path: str) -> bool:
     return False
 
 
-def _kra_tree_signature(root, path: tuple[int, ...] = ()) -> list[tuple]:
+def _pixel_digest(read, area, pixel_bytes, deadline_mono):
+    x, y, width, height = area
+    if width < 0 or height < 0:
+        raise ValueError("invalid_pixel_bounds")
+    hasher = hashlib.sha256()
+    limit = _PIXEL_CHUNK // pixel_bytes
+    for left in range(x, x + width, limit):
+        w = min(limit, x + width - left)
+        rows = limit // w
+        for top in range(y, y + height, rows):
+            if deadline_mono is not None:
+                protocol.remaining(deadline_mono)
+            h = min(rows, y + height - top)
+            chunk = read(left, top, w, h)
+            if len(chunk) != w * h * pixel_bytes:
+                raise ValueError("incomplete_pixel_data")
+            hasher.update(chunk)
+    return hasher.digest()
+
+
+def _kra_node_pixels(node, children, size, deadline_mono):
+    kind = node.type()
+    if kind != "paintlayer" and kind not in PIXEL_MASKS:
+        return None
+    bounds = node.bounds()
+    canvas = (0, 0, *size)
+    if kind == "paintlayer":
+        color = (node.colorModel(), node.colorDepth(), node.colorProfile())
+        pixel_bytes = native_pixel_size(*color[:2])
+    else:
+        # The selection can include off-canvas edits clipped by Mask.bounds().
+        if callable(getattr(node, "selection", None)):
+            bounds = mask_selection(node) or bounds
+        color, pixel_bytes = None, 1
+    area = (bounds.x(), bounds.y(), bounds.width(), bounds.height())
+    regions = [area]
+    # Masks can hide raw paint outside the projected bounds. Filter masks
+    # can also have a smaller extent than the canvas they affect.
+    if area != canvas and (children or kind == "filtermask" or not area[2] or not area[3]):
+        regions.append(canvas)
+    if kind in PIXEL_MASKS:
+        # An inverted mask and a normal mask may agree inside their bounds.
+        outside_x = area[0] - 1 if area[0] > -(2**31) else area[0] + area[2]
+        regions.append((outside_x, area[1], 1, 1))
+    return color, [(rect, _pixel_digest(node.pixelData, rect, pixel_bytes, deadline_mono)) for rect in regions]
+
+
+def _kra_tree_signature(nodes, size, deadline_mono, path=()):
     signature = []
-    for idx, node in enumerate(child_nodes(root)):
+    if not path:
+        # Krita moves the global selection to the end on reopen. Preserve
+        # the relative stacking order of all layers and of all selections.
+        nodes = sorted(nodes, key=lambda node: node.type() == "selectionmask")
+    for idx, node in enumerate(nodes):
         filter_name = None
         if node.type() == "filtermask":
             get_filter = getattr(node, "filter", None)
@@ -330,24 +383,17 @@ def _kra_tree_signature(root, path: tuple[int, ...] = ()) -> list[tuple]:
                 flt = get_filter()
                 filter_name = flt.name() if flt is not None else None
         node_path = path + (idx,)
-        signature.append((node_path, node.type(), node.name(), bool(node.visible()), int(node.opacity()), filter_name))
-        signature.extend(_kra_tree_signature(node, node_path))
+        children = child_nodes(node)
+        pixels = _kra_node_pixels(node, children, size, deadline_mono)
+        signature.append((node_path, node.type(), node.name(), bool(node.visible()), int(node.opacity()),
+                          node.blendingMode(), node.inheritAlpha(), node.locked(), filter_name, pixels))
+        signature.extend(_kra_tree_signature(children, size, deadline_mono, node_path))
     return signature
 
 
-def _doc_projection_digest(doc, width: int, height: int) -> tuple[int, str]:
-    root = doc.rootNode()
-    strip_rows = max(1, (4 * 1024 * 1024) // max(1, width * 16))
-    hasher = hashlib.sha256()
-    total = 0
-    for y in range(0, height, strip_rows):
-        strip_h = min(strip_rows, height - y)
-        chunk = bytes(root.projectionPixelData(0, y, width, strip_h))
-        if not chunk:
-            raise ValueError("empty_projection")
-        total += len(chunk)
-        hasher.update(chunk)
-    return total, hasher.hexdigest()
+def _doc_projection_digest(doc, size, deadline_mono):
+    return _pixel_digest(doc.rootNode().projectionPixelData, (0, 0, *size),
+                         native_pixel_size(doc.colorModel(), doc.colorDepth()), deadline_mono)
 
 
 def _verify_kra_archive(staged: str) -> int:
@@ -393,17 +439,37 @@ def _check_save_source(doc, filename, modified, effect):
                   "Its original path and unsaved state were restored.")
 
 
+def _close_kra_reopen(app, reopened, staged, doc_id):
+    for attempt in range(2):
+        try:
+            # A failed call may already have closed the document. Retry only
+            # while the same temporary document still owns the staged path.
+            if attempt and (reopened not in app_documents(app) or not _same_filesystem_path(reopened.fileName(), staged)):
+                break
+            if reopened.close():
+                return
+        except Exception as exc:
+            log.warning("doc.save_copy reopen close failed document_id=%s reason=%s", doc_id, type(exc).__name__)
+    raise OpError(protocol.OPERATION_FAILED,
+                  "Krita could not close the temporary verification document. "
+                  "Check open documents before retrying. The copy was not published.",
+                  details={"phase": "close_save_copy"})
+
+
 def _verify_kra_reopen(app, staged: str, expected: dict, doc_id: str, deadline_mono) -> None:
     _check_export_deadline(deadline_mono, doc_id, "verify_save_copy")
     prev_batch = app.batchmode()
+    existing = app_documents(app)
+    reopened = None
     try:
-        app.setBatchmode(True)
-        reopened = app.openDocument(staged)
-    finally:
-        app.setBatchmode(prev_batch)
-    if reopened is None:
-        raise ValueError("reopen_failed")
-    try:
+        try:
+            app.setBatchmode(True)
+            candidate = app.openDocument(staged)
+            if candidate is None or candidate in existing:
+                raise ValueError("reopen_failed")
+            reopened = candidate
+        finally:
+            app.setBatchmode(prev_batch)
         reopened.waitForDone()
         size = (reopened.width(), reopened.height())
         if size != expected["size"]:
@@ -411,21 +477,19 @@ def _verify_kra_reopen(app, staged: str, expected: dict, doc_id: str, deadline_m
         color = (reopened.colorModel(), reopened.colorDepth(), reopened.colorProfile())
         if color != expected["color"]:
             raise ValueError("color_mismatch")
-        if _kra_tree_signature(reopened.rootNode()) != expected["tree"]:
+        if _kra_tree_signature(child_nodes(reopened.rootNode()), size, deadline_mono) != expected["tree"]:
             raise ValueError("tree_mismatch")
-        if _doc_projection_digest(reopened, *size) != expected["projection"]:
+        if _doc_projection_digest(reopened, size, deadline_mono) != expected["projection"]:
             reopened.refreshProjection()
             reopened.waitForDone()
-            if _doc_projection_digest(reopened, *size) != expected["projection"]:
+            if _doc_projection_digest(reopened, size, deadline_mono) != expected["projection"]:
                 raise ValueError("projection_mismatch")
     finally:
-        try:
-            set_modified = getattr(reopened, "setModified", None)
-            if callable(set_modified):
-                set_modified(False)
-            reopened.close()
-        except Exception as exc:
-            log.warning("doc.save_copy reopen close failed document_id=%s reason=%s", doc_id, type(exc).__name__)
+        if reopened is not None:
+            try:
+                reopened.setModified(False)
+            finally:
+                _close_kra_reopen(app, reopened, staged, doc_id)
 
 
 def ops(ctx):
@@ -544,8 +608,8 @@ def ops(ctx):
                 orig_file_name = doc.fileName()
                 orig_modified = doc.modified()
                 orig_color = (doc.colorModel(), doc.colorDepth(), doc.colorProfile())
-                orig_tree = _kra_tree_signature(doc.rootNode())
-                orig_projection = _doc_projection_digest(doc, w, h)
+                orig_tree = _kra_tree_signature(child_nodes(doc.rootNode()), (w, h), deadline_mono)
+                orig_projection = _doc_projection_digest(doc, (w, h), deadline_mono)
             except (ValueError, RuntimeError) as exc:
                 log.error("doc.save_copy baseline failed document_id=%s reason=%s",
                           doc_id, str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
