@@ -1,19 +1,33 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-29
 
-- Fixed a Krita 5.3.5 crash when closing a document immediately after a flip or after redoing a flip with a selection. The Bridge now delivers pending node changes and flushes the active layer model after a flip and after each native undo or redo step.
-- Save-copy keeps relative file-layer links valid after publication and checks the original path and unsaved state even if the exporter raises. PNG and JPEG exports must decode successfully before publication.
-- Before publishing a KRA copy, the Bridge compares raw paint and mask pixels on the current frame, including hidden layers, and confirms that Krita closed the temporary verification document.
-- A disabled flip action leaves the selection and redo history intact. Image import failures during decoding, conversion or resizing preserve completed batch results and confirmed undo counts.
-- Geometry commands check the deadline immediately before editing. Crop, resize and scale stop the batch if Krita returns the wrong dimensions. Cropped-out recolor layers and masks retain their positions during export verification.
-- Enhancement, selective color, background removal and line art require `source_guard_v1` and recheck the source before applying results. `canvas +diff --preserve-alpha` checks alpha exactly even with a nonzero color tolerance.
-- Bridge installs retain a backup of changed or additional files and report its location.
-- Added `file +save-copy` / `doc.save_copy` (`save_copy_v1`) to save an editable layered `.kra` copy without modifying the open document or its undo history. It is create-new-only (rejects existing destinations and the source path), stages a sibling `.kra`, verifies ZIP structure/CRCs and a headless reopen (dimensions, color space, layer/mask tree without relying on UUIDs, and projection digest) before atomic non-overwrite publishing, and reports zero-step undo evidence.
-- Added Bridge modal dialog guard (`modal_guard_v1`) and three-state read-only host capability diagnostics (`host_capabilities_v1`). Pre-existing or in-flight modal dialogs now report `BUSY` with `details.reason="modal_open"` (`not_applied` before execution, `unknown` when a dialog opens mid-write) without leaking dialog text or auto-dismissing, and `krita-relay doctor` surfaces `modal_open` and `available`/`missing`/`unchecked` host capabilities.
-- Added `canvas +snapshot` and `canvas +diff` to compare native U8/U16 composite or layer pixels against bounded private snapshots (10-minute TTL, max 4 snapshots, 256 MiB total), reporting `changed_pixels`, `changed_bbox`, `outside_pixels`, `alpha_changed_pixels`, `verdict`, optional `--diff-preview` PNGs, and blocking later batch exports on `fail`/`partial` (`phase="check_diff"`).
-- `canvas +find-color` now returns a guaranteed-matching `sample_point` (`{x, y}` in document coordinates) for each connected region.
-- `geometry +crop` and `geometry +resize-canvas` now verify single-step native undo attribution and populate `confirmed_undo_steps` / `undo_steps_unknown` in write evidence.
+Update the CLI and the Krita Bridge together, then restart Krita to load the new plugin.
+
+### Save a layered copy
+
+- Use `file +save-copy` (`doc.save_copy`, `save_copy_v1`) to create an editable `.kra` without changing the open document or its undo history. The command rejects the source path and existing destinations. A successful copy reports zero undo steps.
+- The Bridge stages the copy beside its destination, preserves relative file-layer links and verifies the archive before publication. It reopens the copy to compare dimensions, color space, layer and mask structure, composite pixels and raw paint and mask pixels on the current frame, including hidden layers.
+- The Bridge confirms that the verification document closed and checks the original path and unsaved state even if the exporter raises. PNG and JPEG exports must decode successfully before publication.
+
+### Inspect and compare pixels
+
+- `canvas +snapshot` and `canvas +diff` compare native U8 or U16 composite or layer pixels. Private snapshots expire after 10 minutes and are limited to four entries and 256 MiB in total.
+- A diff reports the changed pixel count and bounds, changes outside the requested area, alpha changes and a verdict. Use `--diff-preview` for a PNG or `--preserve-alpha` for exact alpha checks even with a nonzero color tolerance. A failed or partial check blocks later batch exports at `check_diff`.
+- `canvas +find-color` returns a matching `sample_point` in document coordinates for each connected region.
+
+### Editing, undo and export reliability
+
+- Fixed a Krita 5.3.5 crash when closing a document immediately after a flip or after redoing a flip with a selection. The Bridge flushes pending layer updates after flips and each native undo or redo step. A disabled flip preserves the selection and redo history.
+- Geometry commands check the deadline immediately before editing. Crop, canvas resize and scale stop the batch if Krita returns unexpected dimensions. Crop and canvas resize also verify native undo attribution and report `confirmed_undo_steps` or `undo_steps_unknown`.
+- Export verification preserves the positions of cropped-out recolor layers and masks. Import failures during decoding, conversion or resizing retain completed batch results and confirmed undo counts.
+- Enhancement, selective color, background removal and line art require `source_guard_v1` and recheck the source before applying results.
+
+### Bridge diagnostics and installation
+
+- `krita-relay doctor` reports open modal dialogs and whether host capabilities are available, missing or unchecked (`modal_guard_v1`, `host_capabilities_v1`).
+- A modal dialog returns `BUSY` with `details.reason="modal_open"` without exposing dialog text or dismissing it. The write outcome is `not_applied` before execution or `unknown` if the dialog opens during a write.
+- Bridge installation keeps a backup of changed or additional files and reports its location.
 
 ## 0.3.0 - 2026-12-28
 

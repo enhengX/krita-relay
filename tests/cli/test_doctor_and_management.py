@@ -12,6 +12,9 @@ from krita_relay.version import __version__
 from socket_bridge import socket_bridge
 
 
+OLD_BRIDGE_VERSION = "0.1.0"
+
+
 def invoke(capsys, argv):
     code = main(argv)
     captured = capsys.readouterr()
@@ -178,7 +181,7 @@ def test_install_bridge_keeps_and_reports_previous_files(bridge_install, local):
 
 def test_install_bridge_cleans_partial_stage_before_replacement(bridge_install, monkeypatch):
     _, dest = bridge_install
-    write_bridge(dest, "0.4.0")
+    write_bridge(dest, OLD_BRIDGE_VERSION)
     old = bridge_contents(dest)
 
     def fail_copy(path, data):
@@ -195,7 +198,7 @@ def test_install_bridge_cleans_partial_stage_before_replacement(bridge_install, 
 def test_install_bridge_rolls_back_on_second_target_failure(bridge_install, monkeypatch, upgrade):
     _, dest = bridge_install
     if upgrade:
-        write_bridge(dest, "0.4.0")
+        write_bridge(dest, OLD_BRIDGE_VERSION)
         old = bridge_contents(dest)
 
     real_replace = os.replace
@@ -220,7 +223,7 @@ def test_install_bridge_rolls_back_on_second_target_failure(bridge_install, monk
 @pytest.mark.parametrize("blocked", ["desktop", "directory"])
 def test_install_bridge_restores_both_targets_even_when_rollback_cleanup_fails(bridge_install, monkeypatch, blocked):
     _, dest = bridge_install
-    write_bridge(dest, "0.4.0")
+    write_bridge(dest, OLD_BRIDGE_VERSION)
     old = bridge_contents(dest)
     replace = os.replace
 
@@ -250,7 +253,7 @@ def test_install_bridge_restores_both_targets_even_when_rollback_cleanup_fails(b
 @pytest.mark.parametrize("backup", ["desktop", "directory"])
 def test_install_bridge_cleanup_failure_preserves_upgrade_and_allows_retry(bridge_install, monkeypatch, backup):
     src, dest = bridge_install
-    write_bridge(dest, "0.4.0")
+    write_bridge(dest, OLD_BRIDGE_VERSION)
     old = bridge_contents(dest)
     unlink = os.unlink
 
@@ -274,7 +277,7 @@ def test_install_bridge_cleanup_failure_preserves_upgrade_and_allows_retry(bridg
     else:
         assert (remaining / "version.py").read_bytes() == old["krita_relay_bridge/version.py"]
 
-    write_bridge(src, "0.6.0")
+    write_bridge(src, "0.2.0")
     result = installer.install_bridge()
     assert result["installed"] and "Previous files differed" in result["warnings"][0]
     assert bridge_contents(dest) == bridge_contents(src)
@@ -284,7 +287,7 @@ def test_install_bridge_cleanup_failure_preserves_upgrade_and_allows_retry(bridg
 
 def test_partial_directory_cleanup_retains_recoverable_backup(bridge_install, monkeypatch):
     src, dest = bridge_install
-    write_bridge(dest, "0.4.0")
+    write_bridge(dest, OLD_BRIDGE_VERSION)
     (dest / installer.NAMES[0] / "plugin.py").write_bytes(b"older code")
     old = {path.relative_to(dest).as_posix(): path.read_bytes() for path in dest.rglob("*") if path.is_file()}
 
@@ -304,7 +307,7 @@ def test_partial_directory_cleanup_retains_recoverable_backup(bridge_install, mo
 
 @pytest.mark.parametrize("disk_version,expect_fragment", [
     (None, "krita-relay bridge install"),
-    ("0.4.0", "differs from CLI"),
+    (OLD_BRIDGE_VERSION, "differs from CLI"),
     (__version__, "Python Plugin Manager"),
 ])
 def test_doctor_disconnected_reports_bridge_install_state(runtime_env, capsys, disk_version, expect_fragment):
@@ -625,7 +628,7 @@ def test_install_skill_short_file_path_and_backup_recovery_messages(tmp_path, mo
 
 def test_install_respects_pre_swap_timeout(bridge_install, tmp_path):
     _, dest = bridge_install
-    write_bridge(dest, "0.4.0")
+    write_bridge(dest, OLD_BRIDGE_VERSION)
     old = bridge_contents(dest)
     with pytest.raises(protocol.OpError) as err:
         installer.install_bridge(deadline_mono=0.0)
@@ -699,7 +702,7 @@ def test_doctor_unreadable_bridge_directory_reports_unknown_installation(runtime
     assert unreadable["error"]["details"]["bridge_install"]["error"]
 
 
-@pytest.mark.parametrize("disk_version,proto", [(None, None), ("0.4.0", 4), (__version__, 4)])
+@pytest.mark.parametrize("disk_version,proto", [(None, None), (OLD_BRIDGE_VERSION, 4), (__version__, 4)])
 def test_doctor_protocol_mismatch_without_matching_bridge_suggests_install(runtime_env, capsys, disk_version, proto):
     if disk_version is not None:
         write_bridge(installer.pykrita_dir(), disk_version, protocol_version=proto)

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "krita-relay"
-version = "0.3.0"
+version = "0.4.0"
 description = "Let AI agents inspect and edit Krita 5 documents on macOS and Windows with the krita-relay CLI"
 authors = [{ name = "KritaRelay contributors" }]
 keywords = ["krita", "cli", "agent", "image-editing", "automation"]
