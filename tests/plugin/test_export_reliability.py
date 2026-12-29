@@ -178,18 +178,21 @@ def test_unexpected_non_os_error_during_publish_remains_unknown(tmp_path, monkey
     "png_sig_only",
     "png_truncated_idat",
     "png_bad_crc",
+    "png_duplicate_header",
+    "png_bad_pixels",
     "png_bad_size",
     "png_trailing_bytes",
     "jpeg_as_png",
     "png_as_jpeg",
     "jpeg_truncated",
+    "jpeg_empty_scan",
     "jpeg_bad_size",
     "unchanged",
 ])
 def test_export_rejects_invalid_output_without_retry(tmp_path, export_env, overwrite, fault):
     if fault == "unchanged" and not overwrite:
         return
-    suffix = ".jpg" if fault in ("png_as_jpeg", "jpeg_truncated", "jpeg_bad_size") else ".png"
+    suffix = ".jpg" if fault in ("png_as_jpeg", "jpeg_truncated", "jpeg_bad_size", "jpeg_empty_scan") else ".png"
     target = tmp_path / f"out{suffix}"
     old = None
     if overwrite:
@@ -210,6 +213,17 @@ def test_export_rejects_invalid_output_without_retry(tmp_path, export_env, overw
             dest.write_bytes(good[:-20])
         elif fault == "png_bad_crc":
             dest.write_bytes(_corrupt_png_crc(_image_bytes(tmp_path, ".png", 12, 8)))
+        elif fault == "png_duplicate_header":
+            good = _image_bytes(tmp_path, ".png", 12, 8)
+            dest.write_bytes(good[:33] + good[8:33] + good[33:])
+        elif fault == "png_bad_pixels":
+            import zlib
+
+            # Keep a valid zlib header and chunk checksum, but omit most rows.
+            good = _image_bytes(tmp_path, ".png", 12, 8)
+            chunk = b"IDAT" + zlib.compress(bytes(8))
+            dest.write_bytes(good[:33] + (len(chunk) - 4).to_bytes(4, "big") + chunk
+                             + zlib.crc32(chunk).to_bytes(4, "big") + good[-12:])
         elif fault == "png_bad_size":
             write_valid_image(dest, 10, 10)
         elif fault == "png_trailing_bytes":
@@ -221,6 +235,10 @@ def test_export_rejects_invalid_output_without_retry(tmp_path, export_env, overw
         elif fault == "jpeg_truncated":
             good = _image_bytes(tmp_path, ".jpg", 12, 8)
             dest.write_bytes(good[:-2])
+        elif fault == "jpeg_empty_scan":
+            good = _image_bytes(tmp_path, ".jpg", 12, 8)
+            count = good.index(b"\xff\xda") + 4
+            dest.write_bytes(good[:count] + b"\0" + good[count + 1:])
         elif fault == "jpeg_bad_size":
             write_valid_image(dest, 10, 10)
         return True

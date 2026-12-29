@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Save-copy keeps relative file-layer links valid after publication and checks the original path and unsaved state even if the exporter raises. PNG and JPEG exports must decode successfully before publication.
+- Geometry commands check the deadline immediately before editing. Crop, resize and scale stop the batch if Krita returns the wrong dimensions. Cropped-out recolor layers and masks retain their positions during export verification.
+- Enhancement, selective color, background removal and line art require `source_guard_v1` and recheck the source before applying results. `canvas +diff --preserve-alpha` checks alpha exactly even with a nonzero color tolerance.
+- Bridge installs retain a backup of changed or additional files and report its location.
+- Added `file +save-copy` / `doc.save_copy` (`save_copy_v1`) to save an editable layered `.kra` copy without modifying the open document or its undo history. It is create-new-only (rejects existing destinations and the source path), stages a sibling `.kra`, verifies ZIP structure/CRCs and a headless reopen (dimensions, color space, layer/mask tree without relying on UUIDs, and projection digest) before atomic non-overwrite publishing, and reports zero-step undo evidence.
 - Added Bridge modal dialog guard (`modal_guard_v1`) and three-state read-only host capability diagnostics (`host_capabilities_v1`). Pre-existing or in-flight modal dialogs now report `BUSY` with `details.reason="modal_open"` (`not_applied` before execution, `unknown` when a dialog opens mid-write) without leaking dialog text or auto-dismissing, and `krita-relay doctor` surfaces `modal_open` and `available`/`missing`/`unchecked` host capabilities.
 - Added `canvas +snapshot` and `canvas +diff` to compare native U8/U16 composite or layer pixels against bounded private snapshots (10-minute TTL, max 4 snapshots, 256 MiB total), reporting `changed_pixels`, `changed_bbox`, `outside_pixels`, `alpha_changed_pixels`, `verdict`, optional `--diff-preview` PNGs, and blocking later batch exports on `fail`/`partial` (`phase="check_diff"`).
 - `canvas +find-color` now returns a guaranteed-matching `sample_point` (`{x, y}` in document coordinates) for each connected region.

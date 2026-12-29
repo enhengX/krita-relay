@@ -49,7 +49,7 @@ Windows 默认插件目录为 `%APPDATA%\krita\pykrita`。若更改过资源目�
 - 若 PyPI 暂无所需版本，可在本仓库根目录运行 `uv tool install .`，再切回修图项目文件夹运行 `setup`。Windows 开发和测试步骤见[贡献指南](CONTRIBUTING.md#windows-with-conda)。
 - 连接失败时，查看 `krita-relay doctor` 返回的 `error.details.next_step`。连接成功后，`doctor` 也会报告 Krita 弹窗阻塞（`modal_open`）与三态宿主能力诊断（`host_capabilities`）。已装 CLI、只缺插件时运行 `krita-relay bridge install`。
 - 如果之前从 GitHub 安装，运行 `uv tool install --reinstall krita-relay` 切换到 PyPI。以后升级时运行 `uv tool upgrade krita-relay`。
-- 切换或升级后，用原来的选项重跑 `setup` 并重启 Krita。其他项目用 `skill install` 更新。已有 Skill 内容不同时，默认备份路径见 `result.skill.warnings` 或单独安装时的 `result.warnings`。
+- 切换或升级后，用原来的选项重跑 `setup` 并重启 Krita。其他项目用 `skill install` 更新。已有插件或 Skill 文件与新版不同时，备份路径见 `result.bridge.warnings` 或 `result.skill.warnings`。单独安装时查看 `result.warnings`。
 - 卸载时先停用插件、退出 Krita。使用 uv 安装的版本运行 `uv tool uninstall krita-relay`，使用 Conda 的版本在对应环境运行 `python -m pip uninstall krita-relay`。在 macOS 的 `~/Library/Application Support/krita/pykrita/` 或 Windows 的 `%APPDATA%\krita\pykrita` 中只移除 `krita_relay_bridge/` 和 `krita_relay_bridge.desktop`。保留自己的修改后，再移除对应的 Skill 目录。
 
 </details>
@@ -98,7 +98,11 @@ Windows 默认插件目录为 `%APPDATA%\krita\pykrita`。若更改过资源目�
 
 要加快 PNG 导出，可运行 `krita-relay file +export --path "C:\Images\result.png" --fast-png`。批量操作时，在对应导出步骤的 `params` 里加上 `"fast_png": true`。该选项使用 1 级无损压缩，文件可能变大，节省的时间取决于图像内容。省略时沿用 Krita 默认设置。若插件不支持 `fast_png_v1`，请运行 `krita-relay bridge install` 并重启 Krita。
 
-导出（含 `--overwrite` 覆盖模式）会先写入同目录临时文件，校验 PNG/JPEG 结构与画布尺寸后再原子发布。批处理在换色后接着导出时，支持搭配 `geometry +crop` 和 `geometry +resize-canvas` 复核补丁（需插件支持 `recolor_geometry_v1`）；`+scale` 和 `+orient` 请放在换色前，或在检查合成图后单独导出。
+要保留可编辑分层且不改动当前打开文档与撤销历史，可运行 `krita-relay file +save-copy --doc "$doc" --path "C:\Images\copy.kra"`。首版仅创建新文件（拒绝覆盖已有文件或源文件自身），会先暂存 `.kra` 并完成归档与无视图重开核验再原子发布，需插件支持 `save_copy_v1`。
+
+导出（含 `--overwrite` 覆盖模式）会先校验 PNG/JPEG 结构、解码暂存图像并核对画布尺寸，确认成功后再原子发布。批处理在换色后接着导出时，支持搭配 `geometry +crop` 和 `geometry +resize-canvas` 复核相关图层（需插件支持 `recolor_geometry_v1`）。`+scale` 和 `+orient` 请放在换色前，或在检查合成图后单独导出。
+
+`+enhance`、`+keep-color`、`+remove-background` 和 `+line-art` 需要插件支持 `source_guard_v1`。如果处理期间源图层发生变化，请先检查图层和已完成的操作，再决定是否重试。
 
 <details>
 <summary>展开编辑命令</summary>
@@ -112,7 +116,7 @@ Windows 默认插件目录为 `%APPDATA%\krita\pykrita`。若更改过资源目�
 | 增强、换色、替换色值、保色、转黑白 | `krita-relay adjust` | `+enhance` `+recolor` `+replace-color` `+keep-color` `+monochrome` |
 | 文字、水印、方框、箭头、聚光、放大 | `krita-relay annotate` | `+text` `+shape` `+spotlight` `+magnify` |
 | 马赛克、模糊 | `krita-relay retouch` | `+pixelate` |
-| 打开图片、导出 PNG 或 JPEG | `krita-relay file` | `+open` `+export` |
+| 打开图片、导出 PNG/JPEG、另存 `.kra` 副本 | `krita-relay file` | `+open` `+export` `+save-copy` |
 | 撤销、重做 | `krita-relay undo` | `+undo` `+redo` |
 | 同一文档连续执行多步 | `krita-relay batch` | `--steps` |
 

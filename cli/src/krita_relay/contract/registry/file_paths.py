@@ -14,3 +14,8 @@ def validate_export_format(path: str, fast_png: bool) -> None:
         raise ValueError("export path must end in .png, .jpg or .jpeg")
     if fast_png and suffix != ".png":
         raise ValueError("fast_png requires a .png export path")
+
+
+def validate_kra_path(path: str) -> None:
+    if os.path.splitext(path)[1].lower() != ".kra":
+        raise ValueError("save-copy path must end in .kra")

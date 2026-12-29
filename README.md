@@ -49,7 +49,7 @@ On Windows, the default plugin directory is `%APPDATA%\krita\pykrita`. For a cus
 - If the required version is unavailable on PyPI, run `uv tool install .` from the root of this checkout, then switch back to your image project for `setup`. For Windows development and testing, see [Contributing](CONTRIBUTING.md#windows-with-conda).
 - If the connection fails, check `error.details.next_step` in the output of `krita-relay doctor`. When connected, `doctor` also reports open modal dialogs (`modal_open`) and three-state Krita host capability checks (`host_capabilities`). To add just the plugin to an existing CLI installation, run `krita-relay bridge install`.
 - To switch from a GitHub installation to PyPI, run `uv tool install --reinstall krita-relay`. For future updates, run `uv tool upgrade krita-relay`.
-- After either change, rerun `setup` with the original options and restart Krita. Update other projects with `skill install`. Changed skill files are backed up by default. Check `result.skill.warnings` or `result.warnings` for the backup path.
+- After either change, rerun `setup` with the original options and restart Krita. Update other projects with `skill install`. If previous Bridge or skill files differ, check `result.bridge.warnings` or `result.skill.warnings` for the backup path. Standalone installs report it in `result.warnings`.
 - To uninstall, disable the plugin and quit Krita. Run `uv tool uninstall krita-relay` for a uv installation or `python -m pip uninstall krita-relay` in the Conda environment. Remove only `krita_relay_bridge/` and `krita_relay_bridge.desktop` from `~/Library/Application Support/krita/pykrita/` on macOS or `%APPDATA%\krita\pykrita` on Windows. Save any custom edits before removing the installed skill folder.
 
 </details>
@@ -98,7 +98,11 @@ Batch `completed`, `results` and `undo_steps` cover completed steps only. `confi
 
 For faster PNG export, use `krita-relay file +export --path /absolute/result.png --fast-png`. In a batch, set `"fast_png": true` in that export step's `params`. Compression level 1 is lossless and may produce larger files. Speed varies by image. Omit the flag for Krita's defaults. If the Bridge lacks `fast_png_v1`, run `krita-relay bridge install` and restart Krita before using this option.
 
-Exports (including `--overwrite`) stage to a temporary file beside the destination and verify PNG/JPEG structure and canvas dimensions before atomic publication. In batches that recolor and then export, `geometry +crop` and `geometry +resize-canvas` re-verify tracked patches (requiring `recolor_geometry_v1`); place `+scale` or `+orient` before recoloring, or export separately after inspecting the composite.
+To save an editable layered `.kra` copy without modifying the open document or its undo history, use `krita-relay file +save-copy --doc "$doc" --path /absolute/copy.kra`. It creates a new file only (refusing existing destinations and the source path), verifies the staged archive and a headless reopen before publishing, and requires `save_copy_v1`.
+
+Exports (including `--overwrite`) check PNG/JPEG structure, decode the staged image and verify its dimensions before publishing. In batches that recolor and then export, `geometry +crop` and `geometry +resize-canvas` recheck the affected layers (requiring `recolor_geometry_v1`). Place `+scale` or `+orient` before recoloring, or export separately after inspecting the composite.
+
+`+enhance`, `+keep-color`, `+remove-background` and `+line-art` require `source_guard_v1`. If the source changes during processing, inspect the layer and any partial edits before trying again.
 
 <details>
 <summary>Show editing commands</summary>
@@ -112,7 +116,7 @@ Exports (including `--overwrite`) stage to a temporary file beside the destinati
 | Enhance, recolor, replace RGB, isolate a color, desaturate | `krita-relay adjust` | `+enhance` `+recolor` `+replace-color` `+keep-color` `+monochrome` |
 | Add text, watermarks, shapes, spotlights and insets | `krita-relay annotate` | `+text` `+shape` `+spotlight` `+magnify` |
 | Pixelate or blur | `krita-relay retouch` | `+pixelate` |
-| Open images and export PNG or JPEG | `krita-relay file` | `+open` `+export` |
+| Open images, export PNG/JPEG, and save `.kra` copies | `krita-relay file` | `+open` `+export` `+save-copy` |
 | Undo and redo | `krita-relay undo` | `+undo` `+redo` |
 | Run steps on one document | `krita-relay batch` | `--steps` |
 

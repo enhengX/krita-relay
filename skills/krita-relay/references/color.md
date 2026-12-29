@@ -41,6 +41,8 @@ krita-relay adjust +replace-color --doc "$doc" --source-color '#2266FF' --target
 
 ### Enhance or keep selected colors
 
+`+enhance`, `+keep-color`, `+remove-background` and `+line-art` all require `source_guard_v1`. Update the Bridge and restart Krita if support is missing. On `STALE_SOURCE`, inspect the source and any created layers before planning another edit.
+
 ```bash
 krita-relay adjust +enhance --doc "$doc" --mode backlight
 krita-relay adjust +keep-color --doc "$doc" --use-selection
@@ -64,7 +66,7 @@ When the original would show through a new layer, an undoable transparency mask 
 
 ## Verify changes
 
-Capture a native-pixel snapshot before editing and compare after editing to catch unintended changes outside the target region or unexpected alpha edits. Snapshots stay in the private cache (up to 4 snapshots, 256 MiB total, 10-minute TTL) and compare composite against composite or layer against the same layer UUID.
+Capture a native-pixel snapshot before editing and compare after editing to catch unintended changes outside the target region or unexpected alpha edits. With `--preserve-alpha`, even a one-unit change in alpha fails the check and `--threshold` applies only to RGB. Snapshots stay in the private cache (up to 4 snapshots, 256 MiB total, 10-minute TTL) and compare composite against composite or layer against the same layer UUID.
 
 ```bash
 krita-relay canvas +snapshot --doc "$doc"

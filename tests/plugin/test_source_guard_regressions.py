@@ -78,12 +78,59 @@ def _failure(reply, code, outcome, phase):
     return details
 
 
-def test_legacy_masked_adjustment_keeps_both_attachments(scene):
+@pytest.mark.parametrize("batch", [False, True])
+def test_effect_requires_source_guard_before_any_write(scene, batch):
     scene.client.plugin_info.pop("features", None)
+    if batch:
+        steps = [dict(domain="geometry", command="+crop", params=dict(x=0, y=0, width=4, height=4)),
+                 dict(domain="adjust", command="+keep-color", params=dict(source_color="#ff0000"))]
+        reply = scene.run("batch", "--steps", json.dumps(steps))
+        assert reply["error"]["details"]["completed"] == 0
+    else:
+        reply = scene.run("adjust", "+keep-color", "--source-color", "#ff0000")
+    assert reply["error"]["code"] == protocol.PROTOCOL_MISMATCH
+    assert not scene.calls and not scene.doc.stack.done
+
+
+def test_masked_adjustment_only_needs_source_guard(scene):
+    scene.client.plugin_info["features"] = ["source_guard_v1"]
     reply = scene.run("adjust", "+keep-color", "--source-color", "#ff0000")
     assert reply["ok"] and reply["result"]["undo_steps"] == len(scene.doc.stack.done) == 2
-    assert scene.calls == ["doc.info", "node.read_pixels", "node.create"]
+    assert scene.calls == ["doc.info", "node.read_pixels", "node.create_patch"]
     assert len(scene.source.childNodes()) == 1
+
+
+@pytest.mark.parametrize("args", [
+    ("adjust", "+enhance", "--mode", "backlight"),
+    ("adjust", "+keep-color", "--source-color", "#ff0000"),
+    ("layer", "+remove-background", "--color", "#ffffff"),
+    ("layer", "+line-art"),
+])
+def test_effect_rejects_stroke_between_read_and_write(scene, monkeypatch, args):
+    scene.source.pixels = bytes([255] * 4) + bytes((0, 0, 255, 255)) * 63
+
+    def stroke():
+        scene.source.pixels = bytes((255, 0, 0, 255)) + scene.source.pixels[4:]
+        scene.doc.stack.push("User stroke")
+
+    _after_read(scene, monkeypatch, stroke)
+    _failure(scene.run(*args), protocol.STALE_SOURCE, "not_applied", "recheck_source")
+    assert scene.doc.stack.done == ["User stroke"]
+    assert scene.doc.rootNode().childNodes() == [scene.source] and not scene.source.childNodes()
+
+
+def test_keep_color_rechecks_selection_without_cropping_the_effect(scene, monkeypatch):
+    scene.doc._selection = FakeSelection(1, 1, 2, 2)
+    _after_read(scene, monkeypatch, lambda: setattr(scene.doc._selection, "mask", bytes(4)))
+    _failure(scene.run("adjust", "+keep-color", "--use-selection"), protocol.STALE_SOURCE,
+             "not_applied", "recheck_source")
+    assert not scene.doc.stack.done
+
+
+def test_line_art_rechecks_source_before_hiding_it(scene):
+    _on_first_attachment(scene, lambda _: setattr(scene.source, "pixels", bytes(256)))
+    details = _failure(scene.run("layer", "+line-art"), protocol.STALE_SOURCE, "partial", "recheck_source_mask")
+    assert len(details["created_uuids"]) == 1 and not scene.source.childNodes()
 
 
 def test_source_guard_has_a_distinct_write_operation(scene):

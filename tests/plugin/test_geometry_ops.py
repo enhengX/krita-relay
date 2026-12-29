@@ -28,6 +28,40 @@ def test_unchanged_crop_does_not_claim_an_undo_step():
     assert result["undo_steps"] == 0
 
 
+@pytest.mark.parametrize("op,params", [
+    ("doc.scale", dict(width=8, height=4)),
+    ("doc.rotate", dict(degrees=90)),
+    ("doc.mirror", dict(axis="horizontal")),
+])
+def test_dispatch_stops_expired_geometry_before_native_write(monkeypatch, op, params):
+    from krita_relay_bridge.dispatch import Dispatcher
+
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=FakeSelection))
+    monkeypatch.setattr(protocol, "monotonic", lambda: 3.0)
+    selection = FakeSelection(1, 1, 2, 2)
+    doc = FakeDocument(selection=selection)
+    app = single_document(doc)
+    app.actions["mirrorAllNodesX"] = FakeAction(lambda: True, lambda: "Mirror", lambda: pytest.fail("late mirror"))
+    reply = Dispatcher(make_ops(app)).handle({"op": op, "params": params}, deadline_mono=2.0)
+    assert reply["error"]["code"] == protocol.TIMEOUT
+    assert reply["error"]["details"]["outcome"] == "not_applied"
+    assert not doc.calls and doc.selection() is selection
+
+
+def test_mirror_deadline_after_selection_clear_restores_selection_without_flipping(monkeypatch):
+    monkeypatch.setitem(sys.modules, "krita", SimpleNamespace(Selection=FakeSelection))
+    selection = FakeSelection(1, 2, 3, 1)
+    doc = FakeDocument(selection=selection)
+    app = single_document(doc)
+    app.actions["mirrorAllNodesX"] = FakeAction(lambda: True, lambda: "Mirror", lambda: pytest.fail("late mirror"))
+    monkeypatch.setattr(protocol, "monotonic", lambda: 3.0 if doc.selection() is None else 1.0)
+    with pytest.raises(OpError) as exc:
+        make_ops(app)["doc.mirror"]({"axis": "horizontal"}, deadline_mono=2.0)
+    assert exc.value.code == protocol.TIMEOUT
+    assert doc.selection()._v == selection._v
+    assert doc.stack.done == ["", ""]
+
+
 @pytest.mark.parametrize("override", [{"x": -1}, {"height": 0}, {"width": 100001},
                                       {"x": True}, {"width": 2.5}, {"y": 20}])
 def test_crop_invalid_bounds_never_edit(override):

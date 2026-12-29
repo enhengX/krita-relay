@@ -14,7 +14,7 @@ from .undo import active_target_view, native_history
 # let an older CLI start a batch it cannot finish.
 BRIDGE_FEATURES = (
     "source_guard_v1", "local_recolor_v2", "recolor_export_v1", "recolor_geometry_v1",
-    "inline_sample_v1", "fast_png_v1", "modal_guard_v1", "host_capabilities_v1",
+    "inline_sample_v1", "fast_png_v1", "modal_guard_v1", "host_capabilities_v1", "save_copy_v1",
 )
 _DOC_CAPABILITY_NAMES = (
     "history_dock", "document_export", "document_geometry",

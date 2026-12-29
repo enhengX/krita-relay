@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from .file_paths import require_absolute_path, validate_export_format
+from .file_paths import require_absolute_path, validate_export_format, validate_kra_path
 
 Anchor = Literal["top_left", "top", "top_right", "left", "center", "right",
                  "bottom_left", "bottom", "bottom_right"]
@@ -208,7 +208,9 @@ class DiffParams(CoordParams):
     before: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$", description="Snapshot ID returned by canvas +snapshot")]
     allow_rect: FloatRegion | None = Field(None, description="Allowed change rectangle; changes outside fail the check")
     preserve_alpha: bool = Field(False, description="Fail if any pixel alpha value changed")
-    threshold: ChannelTolerance = Field(0, description="Ignore per-channel differences up to this 8-bit tolerance")
+    threshold: ChannelTolerance = Field(
+        0, description="Ignore channel differences up to this 8-bit tolerance. With --preserve-alpha, apply it only to RGB."
+    )
     diff_preview: bool = Field(False, description="Write a highlighted difference PNG to the private views cache")
 
     @model_validator(mode="after")
@@ -634,6 +636,15 @@ class FileExportParams(FilePathParams):
     @model_validator(mode="after")
     def export_format(self):
         validate_export_format(self.path, self.fast_png)
+        return self
+
+
+class FileSaveCopyParams(FilePathParams):
+    path: str = Field(description="Absolute destination path ending in .kra (must not exist)")
+
+    @model_validator(mode="after")
+    def kra_format(self):
+        validate_kra_path(self.path)
         return self
 
 

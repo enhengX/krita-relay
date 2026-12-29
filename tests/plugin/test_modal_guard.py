@@ -37,7 +37,7 @@ def test_preexisting_modal_rejects_writes_but_allows_hello_and_status():
     q = _make_queue({
         "hello": _static_hello,
         "status": lambda p: {**_static_hello(p), "documents": [], "modal_open": True},
-        "doc.crop": lambda p: called.append("crop") or {},
+        "doc.crop": lambda p, *, deadline_mono: called.append("crop") or {},
         "node.create": lambda p, deadline_mono=None: called.append("create") or {},
     }, modal)
     replies = []
@@ -120,7 +120,7 @@ def test_queued_and_new_requests_fail_fast_while_hello_and_status_stay_responsiv
 
     q = _make_queue({
         "doc.open": blocked_open,
-        "doc.crop": lambda p: calls.append("crop") or {"ok": 1},
+        "doc.crop": lambda p, *, deadline_mono: calls.append("crop") or {"ok": 1},
     }, modal)
     q.submit(_line("open:1", "doc.open"), record)
 
@@ -160,7 +160,7 @@ def test_hard_hang_without_modal_timer_keeps_timeout():
         now[0] = 5.0
         return {}
 
-    q = _make_queue({"echo": slow, "doc.crop": lambda p: called.append(1) or {}}, modal, clock=lambda: now[0])
+    q = _make_queue({"echo": slow, "doc.crop": lambda p, *, deadline_mono: called.append(1) or {}}, modal, clock=lambda: now[0])
     q.submit(_line("echo:1", "echo", deadline=10.0), lambda raw: replies.append(protocol.decode(raw)))
     assert called == []
     by_id = {r["id"]: r for r in replies}
@@ -175,7 +175,7 @@ def test_modal_opened_during_before_next_drains_cleanly_without_index_error():
     def record(raw):
         replies.append(protocol.decode(raw))
 
-    q = _make_queue({"doc.crop": lambda p: called.append("crop") or {}}, modal)
+    q = _make_queue({"doc.crop": lambda p, *, deadline_mono: called.append("crop") or {}}, modal)
     fired = [False]
 
     def pump_events():

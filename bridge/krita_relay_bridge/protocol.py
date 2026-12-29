@@ -19,7 +19,7 @@ MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 WRITE_OPS = frozenset({
     "doc.crop", "doc.resize_canvas", "doc.scale", "doc.rotate", "doc.mirror",
     "filter.create_mask", "node.create", "node.create_patch", "undo.undo", "undo.redo", "fill.create",
-    "doc.open", "doc.export", "annotate.render",
+    "doc.open", "doc.export", "doc.save_copy", "annotate.render",
 })
 WIRE_OPS = WRITE_OPS | {"hello", "status", "doc.info", "doc.render", "node.read_pixels", "undo.state"}
 KRITA_NOT_CONNECTED = "KRITA_NOT_CONNECTED"

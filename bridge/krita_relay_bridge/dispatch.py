@@ -25,7 +25,8 @@ def _item_document_id(message: dict) -> str | None:
     return doc_id if isinstance(doc_id, str) else None
 Op = Callable[[dict], dict]
 DEADLINE_OPS = frozenset({"node.create", "node.create_patch", "fill.create", "annotate.render", "doc.export",
-                         "filter.create_mask", "undo.undo", "undo.redo"})
+                         "doc.crop", "doc.resize_canvas", "doc.scale", "doc.rotate", "doc.mirror",
+                         "doc.save_copy", "filter.create_mask", "undo.undo", "undo.redo"})
 
 
 class Dispatcher:

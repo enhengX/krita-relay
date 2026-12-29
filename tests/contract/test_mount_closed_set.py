@@ -13,7 +13,7 @@ from krita_relay.contract.registry.models import (
 def test_catalog_contains_only_the_public_commands():
     expected = {
         ("cli", "status"), ("cli", "batch"), ("cli", "doctor"), ("cli", "setup"), ("bridge", "install"), ("skill", "install"),
-        ("schema", "list"), ("schema", "inspect"), ("file", "+open"), ("file", "+export"),
+        ("schema", "list"), ("schema", "inspect"), ("file", "+open"), ("file", "+export"), ("file", "+save-copy"),
         ("undo", "+undo"), ("undo", "+redo"), ("canvas", "+view"),
         ("canvas", "+sample-color"), ("canvas", "+find-color"), ("canvas", "+analyze"),
         ("canvas", "+snapshot"), ("canvas", "+diff"),
@@ -38,7 +38,7 @@ def test_command_effects_and_target_restrictions():
         ("cli", "setup"), ("cli", "doctor"), ("bridge", "install"), ("skill", "install"), ("file", "+open"),
     }
     layer_forbidden = {
-        ("cli", "batch"), ("file", "+export"), ("layer", "+fill"), ("layer", "+import"),
+        ("cli", "batch"), ("file", "+export"), ("file", "+save-copy"), ("layer", "+fill"), ("layer", "+import"),
         ("undo", "+undo"), ("undo", "+redo"),
         ("geometry", "+crop"), ("geometry", "+resize-canvas"), ("geometry", "+scale"), ("geometry", "+orient"),
         ("annotate", "+text"), ("annotate", "+shape"),
@@ -81,6 +81,7 @@ def test_command_models_round_trip(tmp_path):
         ("annotate", "+shape"): {"kind": "arrow", "from_point": {"x": 0, "y": 0}, "to_point": {"x": 20, "y": 10}},
         ("file", "+open"): {"path": str(tmp_path / "in.png")},
         ("file", "+export"): {"path": str(tmp_path / "out.png"), "overwrite": True},
+        ("file", "+save-copy"): {"path": str(tmp_path / "copy.kra")},
         ("undo", "+undo"): {"steps": 2},
         ("undo", "+redo"): {},
         ("schema", "list"): {"full": True},

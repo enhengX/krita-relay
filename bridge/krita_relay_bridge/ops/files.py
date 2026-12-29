@@ -1,16 +1,20 @@
 """Open visible documents and export without changing native history."""
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
 import struct
 import sys
 import tempfile
+import zipfile
 import zlib
 
 from .. import protocol
 from ..dispatch import OpError
+from ..qt_compat import QImage
+from ..node_wrappers import child_nodes
 from .common import log, require_abs_path
 from .outcomes import WriteEffect
 
@@ -89,6 +93,8 @@ def _verify_png(stream, file_size: int, expected_size: tuple[int, int]) -> None:
             raise ValueError("invalid_chunk_header")
         if not ihdr_seen and (chunk_type != b"IHDR" or length != 13):
             raise ValueError("missing_ihdr")
+        if ihdr_seen and chunk_type == b"IHDR":
+            raise ValueError("duplicate_ihdr")
         if chunk_type == b"IDAT":
             if idat_closed:
                 raise ValueError("noncontiguous_idat")
@@ -161,7 +167,10 @@ def _verify_jpeg(stream, file_size: int, expected_size: tuple[int, int]) -> None
         elif marker == 0xDA:
             if not sof_seen or length < 6:
                 raise ValueError("missing_jpeg_sof")
-            stream.seek(length - 2, os.SEEK_CUR)
+            scan_components = _read_exact(stream, 1)[0]
+            if not 1 <= scan_components <= comps or length != 6 + 2 * scan_components:
+                raise ValueError("invalid_jpeg_scan")
+            stream.seek(length - 3, os.SEEK_CUR)
             scan_start = stream.tell()
             break
         else:
@@ -188,7 +197,11 @@ def _verify_exported_file(staged, suffix, expected_size, doc_id, effect):
                 _verify_png(stream, opened.st_size, expected_size)
             else:
                 _verify_jpeg(stream, opened.st_size, expected_size)
-    except (OSError, ValueError, struct.error) as exc:
+        # Valid headers and checksums alone do not prove the pixels decode.
+        image = QImage(staged)
+        if image.isNull() or (image.width(), image.height()) != expected_size:
+            raise ValueError("undecodable_image")
+    except (OSError, ValueError, struct.error, MemoryError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
         log.error("doc.export verification failed document_id=%s format=%s reason=%s", doc_id, fmt, reason)
         effect.phase = "verify_export"
@@ -216,11 +229,11 @@ def _set_export_mode(path, prior_stat):
         pass
 
 
-def _publish_export(staged, path, doc_id, deadline_mono, *, overwrite, effect):
+def _publish_export(staged, path, doc_id, deadline_mono, *, overwrite, effect, phase="publish_export"):
     # Encoding and verifying a staged file can consume the remaining time.
     # This is the final point where stopping still leaves the destination alone.
-    _check_export_deadline(deadline_mono, doc_id, "publish_export")
-    effect.begin("publish_export")
+    _check_export_deadline(deadline_mono, doc_id, phase)
+    effect.begin(phase)
     try:
         if overwrite:
             os.replace(staged, path)
@@ -232,11 +245,11 @@ def _publish_export(staged, path, doc_id, deadline_mono, *, overwrite, effect):
             os.link(staged, path)
     except OSError as exc:
         effect.pending = False
-        log.error("doc.export publish failed document_id=%s reason=%s", doc_id, type(exc).__name__)
+        log.error("%s publish failed document_id=%s reason=%s", phase, doc_id, type(exc).__name__)
         message = ("Export destination already exists" if isinstance(exc, FileExistsError) and not overwrite
                    else "Could not safely publish export")
         raise OpError(protocol.OPERATION_FAILED, f"{message}: {path}",
-                      details=protocol.write_details(None, fallback="not_applied", phase="publish_export",
+                      details=protocol.write_details(None, fallback="not_applied", phase=phase,
                                                      document_id=doc_id)) from None
     effect.pending = False
     effect.applied = True
@@ -293,6 +306,126 @@ def _export_image(ctx, doc_id, doc, path, output, prior_stat, deadline_mono, che
             suffix_msg = " after two attempts" if attempt == 2 else ""
             raise OpError(protocol.OPERATION_FAILED, f"Krita could not export to {path}{suffix_msg}")
         log.warning("doc.export returned false document_id=%s format=%s attempt=1", doc_id, fmt)
+
+
+def _same_filesystem_path(source_name: str, target_path: str) -> bool:
+    if not source_name:
+        return False
+    if os.path.normcase(os.path.abspath(source_name)) == os.path.normcase(os.path.abspath(target_path)):
+        return True
+    parent = os.path.dirname(target_path)
+    if os.path.isdir(parent):
+        real_target = os.path.join(os.path.realpath(parent), os.path.basename(target_path))
+        return os.path.normcase(os.path.realpath(source_name)) == os.path.normcase(real_target)
+    return False
+
+
+def _kra_tree_signature(root, path: tuple[int, ...] = ()) -> list[tuple]:
+    signature = []
+    for idx, node in enumerate(child_nodes(root)):
+        filter_name = None
+        if node.type() == "filtermask":
+            get_filter = getattr(node, "filter", None)
+            if callable(get_filter):
+                flt = get_filter()
+                filter_name = flt.name() if flt is not None else None
+        node_path = path + (idx,)
+        signature.append((node_path, node.type(), node.name(), bool(node.visible()), int(node.opacity()), filter_name))
+        signature.extend(_kra_tree_signature(node, node_path))
+    return signature
+
+
+def _doc_projection_digest(doc, width: int, height: int) -> tuple[int, str]:
+    root = doc.rootNode()
+    strip_rows = max(1, (4 * 1024 * 1024) // max(1, width * 16))
+    hasher = hashlib.sha256()
+    total = 0
+    for y in range(0, height, strip_rows):
+        strip_h = min(strip_rows, height - y)
+        chunk = bytes(root.projectionPixelData(0, y, width, strip_h))
+        if not chunk:
+            raise ValueError("empty_projection")
+        total += len(chunk)
+        hasher.update(chunk)
+    return total, hasher.hexdigest()
+
+
+def _verify_kra_archive(staged: str) -> int:
+    info = os.lstat(staged)
+    if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+        raise ValueError("missing_or_empty")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(staged, flags), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not os.path.samestat(info, opened) or opened.st_size != info.st_size:
+            raise ValueError("file_changed")
+        with zipfile.ZipFile(stream) as archive:
+            names = archive.namelist()
+            if "mimetype" not in names or archive.read("mimetype") != b"application/x-krita":
+                raise ValueError("bad_mimetype")
+            if "maindoc.xml" not in names:
+                raise ValueError("missing_maindoc_xml")
+            if archive.testzip() is not None:
+                raise ValueError("bad_zip_crc")
+        return opened.st_size
+
+
+def _check_save_source(doc, filename, modified, effect):
+    """Repair changes made by the native exporter, even if it raised."""
+    try:
+        if doc.fileName() == filename and doc.modified() == modified:
+            return
+        try:
+            if doc.fileName() != filename:
+                doc.setFileName(filename)
+        finally:
+            # Never clear a new edit's unsaved flag.
+            if modified and not doc.modified():
+                doc.setModified(True)
+        if doc.fileName() != filename or doc.modified() != modified:
+            raise ValueError("source_state_changed")
+    except Exception:
+        effect.begin("restore_source")
+        raise OpError(protocol.OPERATION_FAILED,
+                      "Could not confirm the original document path and unsaved state. "
+                      "Check the open document before saving again.") from None
+    raise OpError(protocol.OPERATION_FAILED, "Krita changed the source document during export. "
+                  "Its original path and unsaved state were restored.")
+
+
+def _verify_kra_reopen(app, staged: str, expected: dict, doc_id: str, deadline_mono) -> None:
+    _check_export_deadline(deadline_mono, doc_id, "verify_save_copy")
+    prev_batch = app.batchmode()
+    try:
+        app.setBatchmode(True)
+        reopened = app.openDocument(staged)
+    finally:
+        app.setBatchmode(prev_batch)
+    if reopened is None:
+        raise ValueError("reopen_failed")
+    try:
+        reopened.waitForDone()
+        size = (reopened.width(), reopened.height())
+        if size != expected["size"]:
+            raise ValueError("wrong_dimensions")
+        color = (reopened.colorModel(), reopened.colorDepth(), reopened.colorProfile())
+        if color != expected["color"]:
+            raise ValueError("color_mismatch")
+        if _kra_tree_signature(reopened.rootNode()) != expected["tree"]:
+            raise ValueError("tree_mismatch")
+        if _doc_projection_digest(reopened, *size) != expected["projection"]:
+            reopened.refreshProjection()
+            reopened.waitForDone()
+            if _doc_projection_digest(reopened, *size) != expected["projection"]:
+                raise ValueError("projection_mismatch")
+    finally:
+        try:
+            set_modified = getattr(reopened, "setModified", None)
+            if callable(set_modified):
+                set_modified(False)
+            reopened.close()
+        except Exception as exc:
+            log.warning("doc.save_copy reopen close failed document_id=%s reason=%s", doc_id, type(exc).__name__)
 
 
 def ops(ctx):
@@ -384,7 +517,109 @@ def ops(ctx):
             return effect.success({"document_id": doc_id, "path": path, "undo_steps": 0, "undo_command": None,
                                    "undo_note": "Exporting a file is not a native undo operation"})
 
-    return {"doc.open": open_file, "doc.export": export}
+    def save_copy(params, *, deadline_mono=None):
+        from krita import InfoObject
+
+        with WriteEffect(None) as effect:
+            effect.phase = "prepare_save_copy"
+            path = require_abs_path(params.get("path"), "path")
+            if os.path.splitext(path)[1].lower() != ".kra":
+                raise OpError(protocol.INVALID_PARAMS, "save-copy path must end in .kra")
+            if params.get("overwrite"):
+                raise OpError(protocol.INVALID_PARAMS, "save_copy does not support overwriting existing files")
+            if not os.path.isdir(os.path.dirname(path)):
+                raise OpError(protocol.INVALID_PARAMS, "save-copy parent directory does not exist")
+            if _destination_stat(path) is not None:
+                raise OpError(protocol.INVALID_PARAMS, f"save-copy destination exists: {path}")
+            doc_id, doc = ctx.documents.resolve(params.get("document_id"))
+            effect.document_id = doc_id
+            if _same_filesystem_path(doc.fileName(), path):
+                raise OpError(protocol.INVALID_PARAMS, "save-copy cannot target the source document's own path")
+            _check_export_deadline(deadline_mono, doc_id, "prepare_save_copy")
+            try:
+                doc.waitForDone()
+                w, h = doc.width(), doc.height()
+                if w <= 0 or h <= 0:
+                    raise ValueError("invalid_dimensions")
+                orig_file_name = doc.fileName()
+                orig_modified = doc.modified()
+                orig_color = (doc.colorModel(), doc.colorDepth(), doc.colorProfile())
+                orig_tree = _kra_tree_signature(doc.rootNode())
+                orig_projection = _doc_projection_digest(doc, w, h)
+            except (ValueError, RuntimeError) as exc:
+                log.error("doc.save_copy baseline failed document_id=%s reason=%s",
+                          doc_id, str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+                raise OpError(protocol.OPERATION_FAILED, "Could not inspect document before saving copy") from None
+
+            # Krita makes file-layer links relative to the export directory.
+            # Publication must change only the basename, never that directory.
+            try:
+                fd, output = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".krita-relay-", suffix=".kra")
+            except OSError:
+                raise OpError(protocol.OPERATION_FAILED, "Cannot stage save-copy in the destination directory") from None
+            try:
+                os.close(fd)
+                batch = doc.batchmode()
+                try:
+                    doc.setBatchmode(True)
+                    _check_export_deadline(deadline_mono, doc_id, "export_kra")
+                    exported = doc.exportImage(output, InfoObject())
+                    doc.waitForDone()
+                except OpError:
+                    raise
+                except Exception as exc:
+                    log.error("doc.save_copy raised %s document_id=%s", type(exc).__name__, doc_id)
+                    raise OpError(protocol.OPERATION_FAILED, f"{type(exc).__name__}: {exc}") from exc
+                finally:
+                    try:
+                        doc.setBatchmode(batch)
+                    finally:
+                        _check_save_source(doc, orig_file_name, orig_modified, effect)
+                if not exported:
+                    log.error("doc.save_copy returned false document_id=%s", doc_id)
+                    raise OpError(protocol.OPERATION_FAILED, f"Krita could not save a .kra copy to {path}")
+                effect.phase = "verify_save_copy"
+                try:
+                    file_size = _verify_kra_archive(output)
+                    _verify_kra_reopen(ctx.app(), output, {
+                        "size": (w, h), "color": orig_color, "tree": orig_tree, "projection": orig_projection,
+                    }, doc_id, deadline_mono)
+                except OpError:
+                    raise
+                except (OSError, ValueError, zipfile.BadZipFile, KeyError, RuntimeError) as exc:
+                    reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                    log.error("doc.save_copy verification failed document_id=%s reason=%s", doc_id, reason)
+                    raise OpError(
+                        protocol.OPERATION_FAILED,
+                        "Krita reported save-copy success, but the .kra archive failed structural or reopen verification",
+                    ) from None
+                _set_export_mode(output, None)
+                _publish_export(output, path, doc_id, deadline_mono, overwrite=False, effect=effect,
+                                phase="publish_save_copy")
+            finally:
+                # Do not delete a file the live document may still refer to.
+                if effect.phase == "restore_source" and _same_filesystem_path(doc.fileName(), output):
+                    log.warning("doc.save_copy retained staging for changed source document_id=%s", doc_id)
+                elif not effect.applied or os.name != "nt":
+                    try:
+                        os.unlink(output)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        log.warning("doc.save_copy staging cleanup failed document_id=%s", doc_id)
+                        if effect.applied:
+                            effect.phase = "cleanup"
+                            raise OpError(protocol.OPERATION_FAILED,
+                                          "Save-copy published, but temporary staging cleanup failed") from None
+            return effect.success({
+                "document_id": doc_id, "path": path, "format": "kra",
+                "width": w, "height": h, "color_depth": orig_color[1], "color_profile": orig_color[2],
+                "bytes": file_size, "layers_verified": len(orig_tree), "verified": "reopen",
+                "undo_steps": 0, "undo_command": None,
+                "undo_note": "Saving a .kra copy does not modify the open document or its native undo history",
+            })
+
+    return {"doc.open": open_file, "doc.export": export, "doc.save_copy": save_copy}
 
 
 def _open_document(app, path):

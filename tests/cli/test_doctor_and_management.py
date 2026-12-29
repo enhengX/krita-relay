@@ -154,6 +154,28 @@ def bridge_install(tmp_path, monkeypatch):
     return src, dest
 
 
+@pytest.mark.parametrize("local", ["notes", "nested", "edited", "desktop", "unrelated"])
+def test_install_bridge_keeps_and_reports_previous_files(bridge_install, local):
+    src, dest = bridge_install
+    if local != "unrelated":
+        write_bridge(dest, __version__)
+    relative = {"nested": "krita_relay_bridge/ops/local.txt",
+                "edited": "krita_relay_bridge/plugin.py",
+                "desktop": "krita_relay_bridge.desktop"}.get(local, "krita_relay_bridge/local-notes.txt")
+    previous = dest / relative
+    previous.parent.mkdir(parents=True, exist_ok=True)
+    previous.write_bytes(b"local changes")
+    result = installer.install_bridge()
+    assert result["installed"] and bridge_contents(dest) == bridge_contents(src)
+    archive, = dest.glob(".bridge-*.tar")
+    assert str(archive) in result["warnings"][0]
+    with tarfile.open(archive) as bundle:
+        assert bundle.extractfile(relative).read() == b"local changes"
+    # A clean reinstall must neither accumulate backups nor delete older ones.
+    assert not installer.install_bridge().get("warnings")
+    assert list(dest.glob(".bridge-*.tar")) == [archive]
+
+
 def test_install_bridge_cleans_partial_stage_before_replacement(bridge_install, monkeypatch):
     _, dest = bridge_install
     write_bridge(dest, "0.4.0")
@@ -254,7 +276,7 @@ def test_install_bridge_cleanup_failure_preserves_upgrade_and_allows_retry(bridg
 
     write_bridge(src, "0.6.0")
     result = installer.install_bridge()
-    assert result["installed"] and not result.get("warnings")
+    assert result["installed"] and "Previous files differed" in result["warnings"][0]
     assert bridge_contents(dest) == bridge_contents(src)
     assert list(dest.glob(".*.bak-*")) == [remaining]
 

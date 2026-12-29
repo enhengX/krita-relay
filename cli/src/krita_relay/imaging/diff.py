@@ -370,7 +370,7 @@ def diff_files(
                 after = np.frombuffer(raw_a, dtype).reshape(rows, width, 4)
                 a0, a1 = before[..., 3], after[..., 3]
                 both_clear = (a0 == 0) & (a1 == 0)
-                alpha_changed = _channel_diff(a0, a1, native_threshold)
+                alpha_changed = _channel_diff(a0, a1, 0 if preserve_alpha else native_threshold)
                 rgb_changed = np.zeros((rows, width), dtype=bool)
                 for ch in (0, 1, 2):
                     rgb_changed |= _channel_diff(before[..., ch], after[..., ch], native_threshold)

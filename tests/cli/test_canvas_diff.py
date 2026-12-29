@@ -130,6 +130,23 @@ def test_outside_leak_and_alpha_only_and_hidden_rgb(tmp_path, monkeypatch):
     assert m_loose["alpha_changed_pixels"] == 1 and m_loose["verdict"] == "pass" and m_loose["outside_pixels"] == 0
 
 
+@pytest.mark.parametrize("depth,dtype", [("U8", np.uint8), ("U16", np.uint16)])
+def test_preserve_alpha_is_exact_even_with_rgb_tolerance(tmp_path, monkeypatch, depth, dtype):
+    before = np.full((4, 4, 4), 20, dtype=dtype)
+    before[0, 0, 3] = 0
+    after = before.copy()
+    after[0, 0, 3] = 1
+    after[1, 1, 3] -= 1
+    after[2, 2, 0] += 1
+    record, path, current = _save_pair(tmp_path, monkeypatch, before, after, depth=depth)
+    loose, _ = diff.diff_files(path, current, record, threshold=1)
+    strict, _ = diff.diff_files(path, current, record, threshold=1, preserve_alpha=True)
+    assert loose["verdict"] == "unchanged" and loose["changed_pixels"] == 0
+    assert strict["verdict"] == "fail" and strict["violations"] == ["alpha_changed"]
+    assert strict["changed_pixels"] == strict["alpha_changed_pixels"] == 2
+    assert strict["changed_bbox"] == {"x": 0, "y": 0, "width": 2, "height": 2}
+
+
 def test_u16_native_threshold_and_hidden_rgb(tmp_path, monkeypatch):
     before = np.full((4, 4, 4), (1000, 2000, 3000, 65535), dtype=np.uint16)
     before[0, 0] = (1, 2, 3, 0)
@@ -308,6 +325,21 @@ def test_diff_preview_downscaled_keeps_single_leak_red(tmp_path, monkeypatch):
     )
     assert metrics["outside_pixels"] == 1 and preview is not None and preview.shape == (4, 4, 3)
     assert (preview == (40, 40, 255)).all(axis=2).any()
+
+
+def test_alpha_change_within_color_tolerance_blocks_batch_export(tmp_path, monkeypatch, capsys):
+    env = _make_snapshot_env(tmp_path, monkeypatch, capsys)
+    snapshot = env.run("canvas", "+snapshot")["result"]
+    env.doc.rootNode().pixels = env.raw[:3] + b"\xfe" + env.raw[4:]
+    env.doc.exportImage = lambda *args: pytest.fail("unexpected export")
+    steps = [
+        dict(domain="canvas", command="+diff", params=dict(before=snapshot["snapshot_id"],
+                                                          threshold=1, preserve_alpha=True)),
+        dict(domain="file", command="+export", params=dict(path=str(tmp_path / "out.png"))),
+    ]
+    failure = env.run("batch", "--steps", json.dumps(steps))["error"]["details"]
+    assert failure["results"][0]["alpha_changed_pixels"] == 1
+    assert failure["failed_step"] == 2 and failure["failed_effect"]["phase"] == "check_diff"
 
 
 def test_batch_export_blocked_on_diff_fail_and_diff_pass_never_clears_composite_risk(tmp_path, monkeypatch, capsys):

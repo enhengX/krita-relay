@@ -95,14 +95,15 @@ def _context(doc_id, doc, node, region):
                           "Disable or apply transform or colorize masks on the source layer before recoloring")
     parent_masks = [
         _mask_state(index, child, region, include_pixels=True)
-        for group in parent_nodes[:-1]
+        for group in parent_nodes[:-1] if region is not None
         for index, child in enumerate(
             c for c in child_nodes(group) if c.type().endswith("mask") and c.type() != "selectionmask"
         )
     ]
     return {"document_id": doc_id, "layer_uuid": layer["uuid"], "layer": layer,
             "parents": parents, "parent_masks": parent_masks, "frame": doc.currentTime(),
-            "canvas": [doc.width(), doc.height()], "color": color, "region": list(region)}
+            "canvas": [doc.width(), doc.height()], "color": color,
+            "region": list(region) if region is not None else None}
 
 
 def selection_geometry(selection):
@@ -166,8 +167,12 @@ def _result_node(doc, source, uuid, area, *, offset=0, masks=()):
         raise _Changed
     # libkis returns the exact visible bounds of a paint layer. A cropped
     # comparison alone misses new strokes beyond any of the four edges.
-    x, y, w, h = area
     bounds = node.bounds()
+    if area is None:
+        if bounds.width() or bounds.height():
+            raise _Changed
+        return node
+    x, y, w, h = area
     if masks and bounds.width() == bounds.height() == 0:
         # A later patch can hide the entire original. The caller still
         # checks its raw pixel digest, independent of its visible bounds.
@@ -294,19 +299,27 @@ def finish_recolor(ctx, guard, result, area, data, hide, *, before_mask, export_
 def export_layers(doc_id, doc, check, area, newer, *, offset, masks):
     """Check content again just before export, even after a retry's event pump."""
     try:
-        x, y, w, h = area
-        for other in newer:
-            ox, oy, ow, oh = other["area"]
-            if x < ox + ow and ox < x + w and y < oy + oh and oy < y + h:
-                raise _Changed
         source = find_node(doc, check["source"])
-        if (node_uuid(source) != check["source"]
-                or _context(doc_id, doc, source, area) != check["context"]
-                or _projection_digest(source, area) != check["projection"]):
+        if node_uuid(source) != check["source"] or _context(doc_id, doc, source, area) != check["context"]:
             raise _Changed
         result = _result_node(doc, source, check["result"], area, offset=offset, masks=masks)
         newer_masks = sum(other["mask"] is not None for other in newer)
-        if (sha256(result.pixelData(*area)).hexdigest() != check["pixels"]
+        if area is None:
+            # The crop erased this patch, but its layer and optional mask
+            # still occupy slots. mask_pixels also checks the entire exterior.
+            if (check["mask"] is not None
+                    and _live_mask(source, check["mask"], (0, 0, 1, 1), newer=newer_masks) != b"\xff"):
+                raise _Changed
+            return source, result
+        x, y, w, h = area
+        for other in newer:
+            if other["area"] is None:
+                continue
+            ox, oy, ow, oh = other["area"]
+            if x < ox + ow and ox < x + w and y < oy + oh and oy < y + h:
+                raise _Changed
+        if (_projection_digest(source, area) != check["projection"]
+                or sha256(result.pixelData(*area)).hexdigest() != check["pixels"]
                 or sha256(_live_mask(source, check["mask"], area, newer=newer_masks)).hexdigest() != check["mask_pixels"]):
             raise _Changed
     except _Changed:
@@ -329,11 +342,13 @@ def verify_composite_checks(doc_id, doc, checks, deadline_mono=None):
     for check in reversed(checks):
         if deadline_mono is not None:
             protocol.remaining(deadline_mono)
-        x, y, w, h = check["area"]
-        area = rect(dict(x=x, y=y, width=w, height=h))
-        if min(x, y) < -(2**31) or max(x + w - 1, y + h - 1) >= 2**31:
-            raise ValueError
-        pixel_size(w, h, pixel_format(doc)["bytes_per_pixel"])
+        area = check["area"]
+        if area is not None:
+            x, y, w, h = area
+            area = rect(dict(x=x, y=y, width=w, height=h))
+            if min(x, y) < -(2**31) or max(x + w - 1, y + h - 1) >= 2**31:
+                raise ValueError
+            pixel_size(w, h, pixel_format(doc)["bytes_per_pixel"])
         src, dst = check["source"], check["result"]
         newer = verified.setdefault(src, [])
         # A later operation can use this result as its source. Only its
@@ -431,6 +446,9 @@ def prepare_geometry_checks(doc_id, doc, checks, kind, rect_xywh):
         rx, ry, rw, rh = rect_xywh
         prepared = []
         for check, source, result, area, newer_masks in entries:
+            if area is None:
+                prepared.append(dict(check=check, empty=True))
+                continue
             ax, ay, aw, ah = area
             if kind == "resize_canvas":
                 sub = area
@@ -488,19 +506,20 @@ def prepare_geometry_checks(doc_id, doc, checks, kind, rect_xywh):
 
 def finish_geometry_checks(ctx, doc_id, doc, prepared, expected_size):
     """Re-verify every tracked patch after crop/resize_canvas; return None on any doubt."""
-    from .recolor import document_risks, layer_risks
-
     try:
         if (doc.width(), doc.height()) != expected_size:
             return None
         tracked_masks = {item["check"]["mask"] for item in prepared if item["check"]["mask"] is not None}
         updated = []
-        empties = []
         for item in prepared:
-            if item["empty"]:
-                empties.append(item["check"])
-                continue
             check = item["check"]
+            if item["empty"]:
+                # An empty result has no pixels to sample. Keep the source
+                # identity, frame and layer state for the next verification.
+                context = dict(check["context"], canvas=list(expected_size), region=None, parent_masks=[])
+                updated.append(dict(source=check["source"], result=check["result"], mask=check["mask"],
+                                    area=None, context=context))
+                continue
             source = find_node(doc, check["source"])
             if node_uuid(source) != check["source"] or source.colorDepth() != item["depth"]:
                 return None
@@ -517,20 +536,7 @@ def finish_geometry_checks(ctx, doc_id, doc, prepared, expected_size):
             updated.append(dict(check, area=new_area, context=item["context"],
                                 projection=sha256(live_proj).hexdigest(), pixels=item["pixels"],
                                 mask_pixels=item["mask_pixels"]))
-        for check in empties:
-            source = find_node(doc, check["source"])
-            result = find_node(doc, check["result"])
-            if node_uuid(source) != check["source"] or node_uuid(result) != check["result"]:
-                return None
-            bounds = result.bounds()
-            if bounds.width() != 0 or bounds.height() != 0:
-                return None
-            if any(layer_risks(source, result)):
-                return None
-        if updated:
-            verify_composite_checks(doc_id, doc, updated)
-        elif any(document_risks(doc)):
-            return None
+        verify_composite_checks(doc_id, doc, updated)
         return updated
     except Exception:
         return None
