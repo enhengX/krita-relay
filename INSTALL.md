@@ -8,15 +8,16 @@ Install KritaRelay on the user's computer, enable the plugin in Krita and verify
 - Look for **Krita 5** (Qt5 / PyQt5), including portable copies. If missing, install [Krita 5.3.5 from KDE](https://download.kde.org/stable/krita/5.3.5/) using the signed macOS disk image or Windows x64 installer. The Windows portable ZIP also works. Preserve existing installations and settings.
 - Check `krita-relay --version`. Reuse version 0.4.1 or later. Earlier releases shipped a skill that delegated plugin activation to the user. Upgrade with the original package manager and refresh the plugin and skill in step 2.
 
-Choose **one** installation method. Prefer a package manager the user already has.
+For a new installation, check `npm --version` and `node --version` first. **Use npm** if it's available with Node.js 20+, even when uv is also installed. Otherwise, use uv and [install it first](https://docs.astral.sh/uv/getting-started/installation/) if needed.
 
 | Available tools | New installation | Upgrade |
 | --- | --- | --- |
-| [uv](https://docs.astral.sh/uv/getting-started/installation/) | `uv tool install "krita-relay>=0.4.1"` | `uv tool upgrade krita-relay` |
 | [Node.js](https://nodejs.org/) 20+ and npm | `npm install -g krita-relay` | `npm install -g krita-relay@latest` |
-| Python 3.11+ in a dedicated virtual environment | `python -m pip install "krita-relay>=0.4.1"` | `python -m pip install --upgrade krita-relay` |
+| uv | `uv tool install "krita-relay>=0.4.1"` | `uv tool upgrade krita-relay` |
 
-If none is available, install uv using its official guide. Verify `krita-relay --version` from the image folder. The npm launcher downloads a checksum-verified copy of uv on first use and lets it prepare Python and the matching PyPI package. Allow time for this first run.
+To upgrade a pip installation, run `python -m pip install --upgrade krita-relay` in the original virtual environment.
+
+Verify `krita-relay --version` from the image folder. The npm launcher downloads a checksum-verified copy of uv on first use and lets it prepare Python and the matching PyPI package. Allow time for this first run.
 
 If the CLI isn't on PATH, use its full path. Check `uv tool dir --bin` for uv. For npm, use `npm prefix -g` on Windows or its `bin/` subdirectory on macOS. If PowerShell blocks a script, use `npm.cmd` and `krita-relay.cmd`. Keep using the same environment.
 
