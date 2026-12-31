@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 - 2026-12-31
+
+- The bundled skill now guides agents through enabling KritaRelay Bridge and verifying the live connection. It explains how to create a minimal `kritarc` before the first launch or back up an existing file and change only the plugin setting.
+- Added an npm launcher for Windows x64 and macOS. It prepares a private uv and Python environment on first use and runs the matching PyPI release.
+- Update the CLI, rerun `krita-relay setup` with your original options and restart Krita to refresh the plugin and project skill.
+
 ## 0.4.0 - 2026-12-29
 
 Update the CLI and the Krita Bridge together, then restart Krita to load the new plugin.

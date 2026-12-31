@@ -51,3 +51,21 @@ jobs:
         if: inputs.test_packages
         run: |
           "$RUNNER_TEMP/venv-3.13/bin/python" -m pytest -q tests/cli/test_distribution.py
+
+      - name: Install the npm launcher against the candidate wheel
+        if: inputs.test_packages
+        run: |
+          stage="$(mktemp -d)"
+          version="$(uv version --short)"
+          uv build --wheel --out-dir "$stage"
+          npm pack ./npm --pack-destination "$stage"
+          npm install -g --prefix "$stage/prefix" --ignore-scripts --no-audit --no-fund "$stage/krita-relay-$version.tgz"
+          export HOME="$stage/home" UV_FIND_LINKS="$stage"
+          export KRITA_RELAY_PYKRITA_DIR="$HOME/krita/pykrita"
+          mkdir -p "$HOME/images"
+          cd "$HOME/images"
+          cli="$stage/prefix/bin/krita-relay"
+          test "$("$cli" --version)" = "$version"
+          UV_OFFLINE=1 "$cli" setup
+          test -f "$KRITA_RELAY_PYKRITA_DIR/krita_relay_bridge.desktop"
+          grep -q 'enable_krita_relay_bridge=true' .agents/skills/krita-relay/SKILL.md

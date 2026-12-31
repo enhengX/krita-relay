@@ -16,16 +16,16 @@ KritaRelay 让 Codex、Claude Code、WorkBuddy 等 Agent 直接在 Krita 里修�
 
 如果 Agent 打不开链接，直接把 [INSTALL.md](INSTALL.md) 发给它。无需克隆仓库。
 
-支持 macOS 和 Windows x64（含便携版），需要 **[Krita 5](https://krita.org/zh-cn/download/)（Qt5 / PyQt5）**。如果还没装，Agent 会先安装 [Krita 5.3.5](https://download.kde.org/stable/krita/5.3.5/)，再从 [PyPI](https://pypi.org/project/krita-relay/) 安装 KritaRelay。
+支持 macOS 和 Windows x64（含便携版），需要 **[Krita 5](https://krita.org/zh-cn/download/)（Qt5 / PyQt5）**。如果还没装，Agent 会先安装 [Krita 5.3.5](https://download.kde.org/stable/krita/5.3.5/)。
+
+已有 Node.js 20+ 和 npm，可用 `npm install -g krita-relay`，[npm 启动器](https://www.npmjs.com/package/krita-relay)会在首次运行时自动准备 uv 和 Python。已有 uv，可用 `uv tool install krita-relay` 从 [PyPI](https://pypi.org/project/krita-relay/) 安装。两种方式任选其一，然后[继续安装并启用插件](INSTALL.md#2-install-the-bridge-and-project-skill)。
 
 <details>
 <summary>在哪里发送提示词？</summary>
 
 选择能看图、读写文件和执行命令的本地 Agent。请使用与 Krita 相同的系统账号，Windows 上用 PowerShell 等原生终端。
 
-- 在 **Codex** 桌面端打开本地会话，或使用 Codex CLI、IDE 扩展。
-- 在 **Cursor** 的聊天面板选择 **Agent** 模式。
-- 使用 **Claude Code**、[Gemini CLI](https://geminicli.com/docs/cli/skills/)、[OpenCode](https://opencode.ai/docs/skills/) 和 [GitHub Copilot CLI](https://docs.github.com/en/copilot/concepts/customizations/agent-skills) 时，在项目根目录启动，然后粘贴到对话里。
+在 Codex、Claude Code、WorkBuddy 等 Agent 中打开图片文件夹，把提示词粘贴到本地会话里。
 
 </details>
 
@@ -90,7 +90,7 @@ KritaRelay 让 Codex、Claude Code、WorkBuddy 等 Agent 直接在 Krita 里修�
 
 ## 命令速查
 
-运行 `krita-relay schema` 查看已安装版本的命令，或用 `krita-relay schema adjust +recolor` 查看换色参数。下表包含[开发中的功能](CHANGELOG.md#unreleased)，如 `+snapshot`、`+diff` 和 `+save-copy`。
+运行 `krita-relay schema` 查看已安装版本的命令，或用 `krita-relay schema adjust +recolor` 查看换色参数。各版本的变化见[更新日志](CHANGELOG.md)。
 
 | 用途 | 命令 | 子命令或选项 |
 | --- | --- | --- |
@@ -134,7 +134,7 @@ KritaRelay 让 Codex、Claude Code、WorkBuddy 等 Agent 直接在 Krita 里修�
 
 | 遇到的问题 | 处理方法 |
 | --- | --- |
-| 找不到 `uv` 或 `krita-relay` | 按 [uv 官方指南](https://docs.astral.sh/uv/getting-started/installation/)安装 uv。安装 CLI 后仍找不到命令时，运行 `uv tool update-shell`，重开终端和 Agent。 |
+| 找不到 `krita-relay` | 按[安装指南](INSTALL.md#1-check-krita-and-the-cli)查找 npm 或 uv 的命令目录。修改 PATH 后重开终端和 Agent。 |
 | Krita 找不到插件 | 安装插件后先重启 Krita，再检查 [Python 插件管理](https://docs.krita.org/en/user_manual/python_scripting/install_custom_python_plugin.html)。只缺插件时运行 `krita-relay bridge install`。 |
 | Windows 上无法安装 | 在原生 Windows x64 环境中安装 KritaRelay 0.2.0 或更高版本。WSL 中的 Linux 版 uv 会把插件装到另一套目录。 |
 | 改过 Krita 资源目录 | 在运行 `setup` 前将环境变量 `KRITA_RELAY_PYKRITA_DIR` 设为实际的 `pykrita` 目录。Windows 默认为 `%APPDATA%\krita\pykrita`。 |
@@ -144,14 +144,14 @@ KritaRelay 让 Codex、Claude Code、WorkBuddy 等 Agent 直接在 Krita 里修�
 
 ## 升级和卸载
 
-**升级**时运行 `uv tool upgrade krita-relay`。如果之前从 GitHub 安装，先用 `uv tool install --reinstall krita-relay` 切换到 PyPI。
+**升级**时沿用原安装方式，运行 `npm install -g krita-relay@latest` 或 `uv tool upgrade krita-relay`。如果之前从源码安装，可用 `uv tool install --reinstall krita-relay` 切换到 PyPI。
 
 如果手动修改过插件或 Skill，请在升级前自行备份。升级或切换后，在项目根目录用原来的选项重跑 `setup`，重启 Krita，再运行 `krita-relay doctor`。其他项目用 `skill install` 更新。安装器如有备份，会在 `result.bridge.warnings` 或 `result.skill.warnings` 中列出路径。单独安装时查看 `result.warnings`。
 
 **卸载**时按以下顺序操作。
 
 1. 停用 KritaRelay Bridge，退出 Krita。
-2. 用 uv 安装的版本运行 `uv tool uninstall krita-relay`。用 Conda 安装的版本在对应环境运行 `python -m pip uninstall krita-relay`。
+2. 按原安装方式运行 `npm uninstall -g krita-relay`、`uv tool uninstall krita-relay` 或在对应环境运行 `python -m pip uninstall krita-relay`。用 npm 卸载后，还可以删除启动器缓存 `%LOCALAPPDATA%\krita-relay-npm` 或 `~/Library/Caches/krita-relay-npm`。
 3. 在 Krita 的插件目录中只移除 `krita_relay_bridge/` 和 `krita_relay_bridge.desktop`。默认目录为 macOS 的 `~/Library/Application Support/krita/pykrita/` 或 Windows 的 `%APPDATA%\krita\pykrita`。
 4. 备份自己的修改后，移除各 Agent 的 `krita-relay/` Skill 目录。
 

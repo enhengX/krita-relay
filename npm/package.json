@@ -1,0 +1,20 @@
+{
+  "name": "krita-relay",
+  "version": "0.4.1",
+  "description": "Let local agents inspect and edit Krita 5 documents on Windows x64 and macOS",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/enhengX/krita-relay.git",
+    "directory": "npm"
+  },
+  "homepage": "https://github.com/enhengX/krita-relay#agent-setup",
+  "bugs": "https://github.com/enhengX/krita-relay/issues",
+  "keywords": ["krita", "image-editing", "cli", "agent"],
+  "engines": { "node": ">=20" },
+  "os": ["darwin", "win32"],
+  "cpu": ["arm64", "x64"],
+  "bin": { "krita-relay": "krita-relay.cjs" },
+  "files": ["krita-relay.cjs"],
+  "scripts": { "test": "node --test test.cjs" }
+}

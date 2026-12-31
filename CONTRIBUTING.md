@@ -57,10 +57,11 @@ Include the CLI and Krita versions, reproduction steps and checks you ran in a c
 
 ## Publishing a release
 
-Configure a [PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) for `krita-relay` using `enhengX/krita-relay`, workflow `release.yml` and GitHub environment `pypi`. Keep the version in `pyproject.toml`, the CLI, the Bridge and its desktop entry in sync. Update the changelog before tagging.
+Configure a [PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) for `krita-relay` using `enhengX/krita-relay`, workflow `release.yml` and GitHub environment `pypi`. Keep the version in `pyproject.toml`, `npm/package.json`, the CLI, the Bridge and its desktop entry in sync. Update the changelog before tagging.
 
 After CI passes and the pull request is merged, verify the release candidate before publishing.
 
 1. In **Actions → macOS pre-release checks → Run workflow**, select the candidate ref. Choose Intel (default) or Apple silicon. Enable the package option to test temporary installs from that checkout on Python 3.13. Review the result for the exact commit you plan to release. This is a manual check. The publishing workflow does not start or wait for a Mac.
 2. To check the Ubuntu-built artifacts before publishing, run **Package checks and PyPI release** manually on the same ref.
 3. Publish a stable GitHub Release from `main` with a tag matching `v$(uv version --short)`, for example `v0.2.0`. The workflow verifies the tag and runs the package checks on the tagged commit. Only a stable GitHub Release in the public upstream repository can publish those verified files to PyPI. Tag pushes alone do not publish packages.
+4. Once the matching version is available on PyPI, run `node --test npm/test.cjs` and `npm pack ./npm` from the tagged checkout. Inspect the file list, test the tarball in a temporary prefix on Windows or macOS, then run `npm publish <tarball> --access public` with the npm maintainer account. Verify a fresh install from the registry.

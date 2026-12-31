@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "krita-relay"
-version = "0.4.0"
+version = "0.4.1"
 description = "Let AI agents inspect and edit Krita 5 documents on macOS and Windows with the krita-relay CLI"
 authors = [{ name = "KritaRelay contributors" }]
 keywords = ["krita", "cli", "agent", "image-editing", "automation"]
@@ -41,9 +41,11 @@ content-type = "text/markdown"
 text = """
 # KritaRelay
 
-KritaRelay lets a visual agent like Codex or Claude Code preview your canvas, edit layers and export PNG or JPEG files in **Krita 5 (Qt5 / PyQt5) on macOS and Windows x64**. You can undo the edits or keep painting in Krita.
+KritaRelay lets visual agents such as Codex, Claude Code and WorkBuddy preview your canvas, edit layers and export PNG or JPEG files in **Krita 5 (Qt5 / PyQt5) on macOS and Windows x64**. You can undo the edits or keep painting in Krita.
 
-From your image project folder, install the CLI, KritaRelay Bridge and the project skill with [uv](https://docs.astral.sh/uv/getting-started/installation/). For Claude Code, append `--target claude` to the second command.
+Ask your agent to follow the [installation guide](https://github.com/enhengX/krita-relay/blob/main/INSTALL.md) to install KritaRelay, enable the plugin and verify the connection. If you already use Node.js, you can install the CLI with `npm install -g krita-relay`.
+
+For a manual installation with [uv](https://docs.astral.sh/uv/getting-started/installation/), run the following commands in your image folder. Skip the first command if you installed with npm. For Claude Code, append `--target claude` to the second command.
 
 ```bash
 uv tool install krita-relay

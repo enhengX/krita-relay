@@ -35,6 +35,8 @@ jobs:
         run: uv run --no-sync python scripts/sync_protocol.py --check
       - name: Lint
         run: uv run --no-sync ruff check cli bridge scripts tests
+      - name: Test npm launcher and check the release version
+        run: node --test npm/test.cjs
 
   test:
     name: ${{ matrix.os }} (${{ matrix.python-version }})
