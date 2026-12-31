@@ -124,7 +124,7 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
         source = next(unpack.iterdir())
         # Hatchling includes the repository's ignore file in source distributions.
         assert {p.name for p in source.iterdir()} <= {
-            "LICENSE", "README.md", "README.zh-CN.md", "SECURITY.md", "CHANGELOG.md", "CONTRIBUTING.md",
+            "LICENSE", "README.md", "README.zh-CN.md", "INSTALL.md", "SECURITY.md", "CHANGELOG.md", "CONTRIBUTING.md",
             "pyproject.toml", "uv.lock", ".python-version", ".gitignore", "cli", "bridge", "scripts",
             "skills", "tests", "PKG-INFO",
         }
@@ -138,6 +138,7 @@ def test_isolated_release_has_entrypoint_contract_and_bundled_plugin(tmp_path, b
         assert (source / "uv.lock").is_file()
         assert (source / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
         assert (source / "README.zh-CN.md").is_file()
+        assert (source / "INSTALL.md").read_bytes() == (ROOT / "INSTALL.md").read_bytes()
         assert (source / "SECURITY.md").is_file() and (source / "CHANGELOG.md").is_file()
         assert (source / "tests/cli/test_annotate_commands.py").is_file()
         for name in LOCAL_FILES:

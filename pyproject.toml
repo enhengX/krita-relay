@@ -94,7 +94,7 @@ include = [
     "/tests/**/*.py",
     "/tests/README.md",
     "/tests/cli/fixtures/**/*.json",
-    "/README.md", "/README.zh-CN.md", "/SECURITY.md", "/CHANGELOG.md", "/CONTRIBUTING.md",
+    "/README.md", "/README.zh-CN.md", "/INSTALL.md", "/SECURITY.md", "/CHANGELOG.md", "/CONTRIBUTING.md",
     "/pyproject.toml", "/uv.lock", "/.python-version",
 ]
 

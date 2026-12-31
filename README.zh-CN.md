@@ -2,40 +2,45 @@
 
 [English](README.md) · [让 Agent 安装](#让-agent-安装) · [试着改一张图](#试着改一张图) · [示例](#示例) · [导入 Skill](#导入和调用-skill) · [命令速查](#命令速查) · [常见问题](#常见问题)
 
-KritaRelay 让 Codex、Claude Code 和 Cursor Agent 直接在 Krita 里修图。你说想改哪里，Agent 查看画布、定位目标并编辑图层。你可以在 Krita 里撤销、微调或接着画。
+KritaRelay 让 Codex、Claude Code、WorkBuddy 等 Agent 直接在 Krita 里修图。你说想改哪里，Agent 查看画布、定位目标并编辑图层。你可以在 Krita 里撤销、微调或接着画。
 
 ![用 KritaRelay 制作的耳机广告、老虎版画、列车纪念票和市集海报](assets/banner-zh.png)
 
 ## 让 Agent 安装
 
-先在 macOS 或 Windows x64 上装好 **Krita 5（Qt5 / PyQt5）**，也可以用 Windows 便携版。[PyPI 安装包](https://pypi.org/project/krita-relay/) 包含 CLI、Krita 插件和 Skill，无需克隆仓库。
+用本地 Agent 打开**图片所在的文件夹**，把这句话发给它。
 
-用能看图、读写文件和执行命令的本地 Agent 打开**图片所在的文件夹**。请使用与 Krita 相同的系统账号，Windows 上用 PowerShell 等原生终端。
+```text
+请按 https://github.com/enhengX/krita-relay 里的 INSTALL.md 安装 KritaRelay，启用插件并验证连接。
+```
 
-**把下面这段提示词原样发给你正在用的 Agent。**
+如果 Agent 打不开链接，直接把 [INSTALL.md](INSTALL.md) 发给它。无需克隆仓库。
+
+支持 macOS 和 Windows x64（含便携版），需要 **[Krita 5](https://krita.org/zh-cn/download/)（Qt5 / PyQt5）**。如果还没装，Agent 会先安装 [Krita 5.3.5](https://download.kde.org/stable/krita/5.3.5/)，再从 [PyPI](https://pypi.org/project/krita-relay/) 安装 KritaRelay。
+
+<details>
+<summary>在哪里发送提示词？</summary>
+
+选择能看图、读写文件和执行命令的本地 Agent。请使用与 Krita 相同的系统账号，Windows 上用 PowerShell 等原生终端。
 
 - 在 **Codex** 桌面端打开本地会话，或使用 Codex CLI、IDE 扩展。
 - 在 **Cursor** 的聊天面板选择 **Agent** 模式。
 - 使用 **Claude Code**、[Gemini CLI](https://geminicli.com/docs/cli/skills/)、[OpenCode](https://opencode.ai/docs/skills/) 和 [GitHub Copilot CLI](https://docs.github.com/en/copilot/concepts/customizations/agent-skills) 时，在项目根目录启动，然后粘贴到对话里。
 
-```text
-请帮我安装 KritaRelay。缺少 uv 时，先按官方指南安装。
-用 uv tool install "krita-relay>=0.2.0" 安装 CLI。
-在项目根目录运行 krita-relay setup，仅在 Claude Code 中加 --target claude。
-读取 result.skill.path 下的 SKILL.md，指导我启用 KritaRelay Bridge。
-等我回复「已重启」后，运行 krita-relay doctor。
-确认 result.bridge_connected 为 true，没连上就告诉我下一步怎么做。
-```
+</details>
+
+<details>
+<summary>Agent 无法启用插件时，如何手动操作？</summary>
+
+1. 插件装好后，打开 Krita。如果安装时 Krita 已经开着，先保存作品并重启 Krita，让它发现新插件。
+2. Windows 打开 **设置 → 配置 Krita**，macOS 打开 **偏好设置**。进入 **Python 插件管理**，勾选 **KritaRelay Bridge** 并确认。
+3. 重启 Krita，保持窗口打开，让 Agent 运行 `krita-relay doctor` 验证连接。
+
+`ok` 和 `result.bridge_connected` 都为 `true`，就说明已连上 Krita。若 `result.modal_open` 为 `true`，先处理 Krita 中的弹窗。[连接失败怎么办？](#常见问题)
+
+</details>
 
 已经装好插件，只想换个项目或 Agent？[查看如何复用或单独安装 Skill](#导入和调用-skill)。
-
-### 在 Krita 里启用插件
-
-1. 等 Agent 装好插件后，打开 Krita。如果安装时 Krita 已经开着，先重启一次，让它发现新插件。
-2. Windows 打开 **设置 → 配置 Krita**，macOS 打开 **偏好设置**。进入 **Python 插件管理**，勾选 **KritaRelay Bridge** 并确认。
-3. 重启 Krita，保持窗口打开，回到刚才的对话回复 **已重启**。
-
-`krita-relay doctor` 返回的 `ok` 和 `result.bridge_connected` 都为 `true`，就说明已连上 Krita。若 `result.modal_open` 为 `true`，先处理 Krita 中的弹窗。[连接失败怎么办？](#常见问题)
 
 ## 试着改一张图
 

@@ -55,8 +55,10 @@ Batch `completed`, `results` and `undo_steps` cover completed steps only. `confi
 
 ## Setup
 
-Install the CLI from PyPI with uv. On Windows x64, run `uv tool install "krita-relay>=0.2.0"`. On macOS, run `uv tool install krita-relay`. If the required version is unavailable on PyPI and you have the source checkout, run `uv tool install .` from the repository root.
+For a requested installation, follow the [installation guide](https://github.com/enhengX/krita-relay/blob/main/INSTALL.md). Check for Krita 5 first. If missing, install [Krita 5.3.5](https://download.kde.org/stable/krita/5.3.5/) for the user's platform. Install the CLI from PyPI with `uv tool install "krita-relay>=0.2.0"`. If the required version is unavailable on PyPI and you have the source checkout, run `uv tool install .` from the repository root.
 
 From the image project root, run `krita-relay setup` for Codex or `krita-relay setup --target claude` for Claude Code. Append `--scope global` only for a user-wide skill. For a custom parent skills directory use `--dest` alone.
 
-If the skill is already in place, use `krita-relay bridge install` for just the plugin. If the plugin is installed, use `krita-relay skill install` with the intended skill options. Ask the user to start or restart Krita, enable **KritaRelay Bridge** in the Python Plugin Manager and restart Krita. Confirm `result.bridge_connected` is true with `krita-relay doctor`. On connection failure, check `error.details.next_step`.
+If the skill is already in place, use `krita-relay bridge install` for just the plugin. If the plugin is installed, use `krita-relay skill install` with the intended skill options.
+
+Start or restart Krita to discover the plugin. Enable **KritaRelay Bridge** in the Python Plugin Manager, restart Krita and leave it open. Let the user save unsaved work before restarting. Ask for help only with steps you cannot perform. Run `krita-relay doctor` and confirm both `ok` and `result.bridge_connected` are true. On failure, check `error.details.next_step`, resolve the issue and verify again.

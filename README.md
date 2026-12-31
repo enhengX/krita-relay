@@ -2,41 +2,45 @@
 
 [简体中文](README.zh-CN.md) · [Agent setup](#agent-setup) · [Try an edit](#try-an-edit) · [Gallery](#gallery) · [Skills](#import-and-use-the-skill) · [Commands](#commands) · [Troubleshooting](#troubleshooting)
 
-KritaRelay lets Codex, Claude Code and Cursor Agent edit images directly in Krita. Describe what you want to change. Your agent inspects the canvas, locates the subject and edits the layers. You can undo the edit, fine-tune it or keep painting in Krita.
+KritaRelay lets agents such as Codex, Claude Code and WorkBuddy edit images directly in Krita. Describe what you want to change. Your agent inspects the canvas, locates the subject and edits the layers. You can undo the edit, fine-tune it or keep painting in Krita.
 
 ![Headphone ad, tiger print, souvenir train ticket and market poster made with KritaRelay](assets/banner-en.png)
 
 ## Agent setup
 
-Install **Krita 5 (Qt5 / PyQt5) on macOS or Windows x64** first. The portable Windows build works too. The [PyPI package](https://pypi.org/project/krita-relay/) includes the CLI, Krita plugin and skill. You don't need to clone this repository.
+Open **your image folder** in a local agent and send this message.
 
-Open **your image project folder** in a local agent that can view images, read and write files and run commands. Use the same system account as Krita. On Windows, use a native shell such as PowerShell.
+```text
+Follow INSTALL.md in https://github.com/enhengX/krita-relay to install KritaRelay, enable the plugin and verify the connection.
+```
 
-**Paste the same prompt into whichever agent you use.**
+If your agent can't open the link, send it [INSTALL.md](INSTALL.md) directly. You don't need to clone this repository.
+
+KritaRelay requires **[Krita 5](https://krita.org/en/download/) (Qt5 / PyQt5)** on macOS or Windows x64. The portable Windows build works too. If Krita 5 is missing, the agent installs [Krita 5.3.5](https://download.kde.org/stable/krita/5.3.5/) before installing KritaRelay from [PyPI](https://pypi.org/project/krita-relay/).
+
+<details>
+<summary>Where do I paste the prompt?</summary>
+
+Choose a local agent that can view images, read and write files and run commands. Use the same system account as Krita. On Windows, use a native shell such as PowerShell.
 
 - **Codex** — Use a local session in the desktop app, CLI or IDE extension.
 - **Cursor** — Select **Agent** mode in the chat panel.
 - **Claude Code**, [Gemini CLI](https://geminicli.com/docs/cli/skills/), [OpenCode](https://opencode.ai/docs/skills/) or [GitHub Copilot CLI](https://docs.github.com/en/copilot/concepts/customizations/agent-skills) — Start the agent in your project root and paste the prompt into chat.
 
-```text
-Install KritaRelay for me. If uv is missing, install it using its official guide.
-Install the CLI with uv tool install "krita-relay>=0.2.0".
-Run krita-relay setup from the project root. Only add --target claude in Claude Code.
-Read SKILL.md in the directory returned as result.skill.path.
-Show me how to enable KritaRelay Bridge. Wait for me to reply “Restarted”.
-Then run krita-relay doctor and check that result.bridge_connected is true.
-If the connection fails, tell me what to do next.
-```
+</details>
+
+<details>
+<summary>How do I enable the plugin if my agent can't?</summary>
+
+1. Open Krita once the agent finishes installing the plugin. If Krita was already running, save your work and restart Krita so it can discover the plugin.
+2. Open **Settings → Configure Krita** on Windows or **Preferences** on macOS. In **Python Plugin Manager**, check **KritaRelay Bridge** and confirm.
+3. Restart Krita, leave it open and ask the agent to run `krita-relay doctor`.
+
+If both `ok` and `result.bridge_connected` are `true`, the agent is connected. If `result.modal_open` is `true`, close the dialog in Krita before editing. [Connection failed?](#troubleshooting)
+
+</details>
 
 Already have the plugin and want to switch projects or agents? [Reuse or install just the skill](#import-and-use-the-skill).
-
-### Enable the plugin in Krita
-
-1. Open Krita once the agent finishes installing the plugin. If Krita was already running, restart it so it can discover the plugin.
-2. Open **Settings → Configure Krita** on Windows or **Preferences** on macOS. In **Python Plugin Manager**, check **KritaRelay Bridge** and confirm.
-3. Restart Krita, leave it open and reply **Restarted** in the same chat.
-
-If `krita-relay doctor` returns `true` for both `ok` and `result.bridge_connected`, the agent is connected. If `result.modal_open` is `true`, close the dialog in Krita before editing. [Connection failed?](#troubleshooting)
 
 ## Try an edit
 
